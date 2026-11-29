@@ -125,15 +125,17 @@ class WaterwayOverlayData {
 }
 
 class WaterwayService {
-  static const List<({String tag, String url})> _endpoints = [
-    (tag: 'coffee', url: 'https://overpass.private.coffee/api/interpreter'),
-    (tag: 'fr', url: 'https://overpass.openstreetmap.fr/api/interpreter'),
-    (tag: 'z', url: 'https://z.overpass-api.de/api/interpreter'),
-    (tag: 'lz4', url: 'https://lz4.overpass-api.de/api/interpreter'),
-    (tag: 'de', url: 'https://overpass-api.de/api/interpreter'),
+  static const List<({String tag, String url, int readTimeoutSec})> _endpoints =
+      [
     (
-      tag: 'mail',
-      url: 'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+      tag: 'de',
+      url: 'https://overpass-api.de/api/interpreter',
+      readTimeoutSec: 15,
+    ),
+    (
+      tag: 'coffee',
+      url: 'https://overpass.private.coffee/api/interpreter',
+      readTimeoutSec: 26,
     ),
   ];
 
@@ -154,8 +156,8 @@ class WaterwayService {
 
     final centerLat = (s + n) / 2.0;
     final centerLon = (w + e) / 2.0;
-    final halfLat = ((n - s) / 2.0).clamp(0.01, 0.16);
-    final halfLon = ((e - w) / 2.0).clamp(0.01, 0.22);
+    final halfLat = ((n - s) / 2.0).clamp(0.01, 0.10);
+    final halfLon = ((e - w) / 2.0).clamp(0.01, 0.14);
 
     final qSouth = centerLat - halfLat;
     final qNorth = centerLat + halfLat;
@@ -185,7 +187,7 @@ class WaterwayService {
         '${qSouth.toStringAsFixed(4)},${qWest.toStringAsFixed(4)},'
         '${qNorth.toStringAsFixed(4)},${qEast.toStringAsFixed(4)}';
 
-    final query = '[out:json][timeout:18];'
+    final query = '[out:json][timeout:15];'
         '('
         'way["waterway"="fairway"]($bbox);'
         'node["seamark:type"]($bbox);'
@@ -197,7 +199,8 @@ class WaterwayService {
         'out geom;';
 
     final now = DateTime.now();
-    final ordered = List<({String tag, String url})>.from(_endpoints);
+    final ordered =
+        List<({String tag, String url, int readTimeoutSec})>.from(_endpoints);
     if (_lastWorkingTag != null) {
       ordered.sort((a, b) {
         if (a.tag == _lastWorkingTag) return -1;
@@ -216,61 +219,51 @@ class WaterwayService {
     }
 
     final errors = <String>[];
+    var shouldRetryMain = false;
+
     for (final ep in activeEndpoints) {
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 6);
       try {
-        final uri = Uri.parse(ep.url);
-        final req = await client.postUrl(uri).timeout(
-              const Duration(seconds: 8),
-            );
-        req.headers.set(
-          'User-Agent',
-          'FishingRadar/0.3.0 (ru.fishingradar.app)',
+        final decoded = await _queryEndpoint(
+          url: ep.url,
+          query: query,
+          readTimeoutSec: ep.readTimeoutSec,
         );
-        req.headers.set('Accept', 'application/json');
-        req.headers.set(
-          'Content-Type',
-          'application/x-www-form-urlencoded; charset=UTF-8',
-        );
-        final bodyBytes = utf8.encode(
-          'data=${Uri.encodeQueryComponent(query)}',
-        );
-        req.contentLength = bodyBytes.length;
-        req.add(bodyBytes);
-
-        final res = await req.close().timeout(const Duration(seconds: 18));
-        final raw = await res
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 10));
-
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          throw HttpException('HTTP ${res.statusCode}', uri: uri);
-        }
-
-        final dynamic decodedAny = jsonDecode(raw);
-        if (decodedAny is! Map<String, dynamic>) {
-          throw const FormatException('Некорректный формат ответа');
-        }
-        if (decodedAny['elements'] is! List) {
-          final remark = decodedAny['remark']?.toString() ?? '';
-          throw FormatException(
-            remark.isNotEmpty ? remark : 'Нет списка элементов',
-          );
-        }
-
-        final parsed = _parseResponse(decodedAny);
+        final parsed = _parseResponse(decoded);
         _lastWorkingTag = ep.tag;
         _cooldownUntil.remove(ep.tag);
         _putMemoryCache(cacheKey, parsed);
         await _saveToDiskCache(cacheKey, parsed);
         return parsed;
       } catch (err) {
-        _cooldownUntil[ep.tag] = DateTime.now().add(_endpointCooldown);
+        if (ep.tag == 'de' &&
+            err is HttpException &&
+            (err.message.contains('502') || err.message.contains('504'))) {
+          shouldRetryMain = true;
+        } else {
+          _cooldownUntil[ep.tag] = DateTime.now().add(_endpointCooldown);
+        }
         errors.add('${ep.tag}:${_shortErrTag(err)}');
-      } finally {
-        client.close(force: true);
+      }
+    }
+
+    if (shouldRetryMain) {
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      final mainEp = _endpoints.first;
+      try {
+        final decoded = await _queryEndpoint(
+          url: mainEp.url,
+          query: query,
+          readTimeoutSec: mainEp.readTimeoutSec,
+        );
+        final parsed = _parseResponse(decoded);
+        _lastWorkingTag = mainEp.tag;
+        _cooldownUntil.remove(mainEp.tag);
+        _putMemoryCache(cacheKey, parsed);
+        await _saveToDiskCache(cacheKey, parsed);
+        return parsed;
+      } catch (err) {
+        _cooldownUntil[mainEp.tag] = DateTime.now().add(_endpointCooldown);
+        errors.add('${mainEp.tag}-2:${_shortErrTag(err)}');
       }
     }
 
@@ -279,7 +272,60 @@ class WaterwayService {
       return diskEntry.data;
     }
 
-    throw WaterwayLoadException(errors.take(4).join(', '));
+    throw WaterwayLoadException(errors.join(', '));
+  }
+
+  Future<Map<String, dynamic>> _queryEndpoint({
+    required String url,
+    required String query,
+    required int readTimeoutSec,
+  }) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final uri = Uri.parse(url);
+      final req = await client.postUrl(uri).timeout(
+            const Duration(seconds: 10),
+          );
+      req.headers.set(
+        'User-Agent',
+        'FishingRadar/0.3.0 (ru.fishingradar.app)',
+      );
+      req.headers.set('Accept', 'application/json');
+      req.headers.set(
+        'Content-Type',
+        'application/x-www-form-urlencoded; charset=UTF-8',
+      );
+      final bodyBytes = utf8.encode(
+        'data=${Uri.encodeQueryComponent(query)}',
+      );
+      req.contentLength = bodyBytes.length;
+      req.add(bodyBytes);
+
+      final res =
+          await req.close().timeout(Duration(seconds: readTimeoutSec));
+      final raw = await res
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 10));
+
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw HttpException('HTTP ${res.statusCode}', uri: uri);
+      }
+
+      final dynamic decodedAny = jsonDecode(raw);
+      if (decodedAny is! Map<String, dynamic>) {
+        throw const FormatException('Некорректный формат ответа');
+      }
+      if (decodedAny['elements'] is! List) {
+        final remark = decodedAny['remark']?.toString() ?? '';
+        throw FormatException(
+          remark.isNotEmpty ? remark : 'Нет списка элементов',
+        );
+      }
+      return decodedAny;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   String _shortErrTag(Object err) {
