@@ -261,13 +261,21 @@ class _MapPageState extends State<MapPage> {
 
   String _shortWaterwayError(Object error) {
     if (error is WaterwayLoadException) {
-      return 'нет ответа серверов (${error.summary})';
+      return 'знаки включены • вектор перегружен (${error.summary})';
     }
-    if (error is HttpException) return 'ошибка (${error.message})';
-    if (error is SocketException) return 'нет сети или сервер недоступен';
-    if (error is TimeoutException) return 'таймаут ответа сервера';
-    if (error is FormatException) return 'некорректный ответ сервера';
-    return 'ошибка загрузки данных';
+    if (error is HttpException) {
+      return 'знаки включены • вектор (${error.message})';
+    }
+    if (error is SocketException) {
+      return 'знаки включены • нет сети для вектора';
+    }
+    if (error is TimeoutException) {
+      return 'знаки включены • таймаут сервера';
+    }
+    if (error is FormatException) {
+      return 'знаки включены • некорректный ответ сервера';
+    }
+    return 'знаки включены • вектор временно недоступен';
   }
 
   Future<void> _refreshWaterways() async {
