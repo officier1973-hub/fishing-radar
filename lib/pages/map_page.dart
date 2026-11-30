@@ -65,11 +65,12 @@ class _MapPageState extends State<MapPage> {
 
   List<FishingSpot> _spots = [];
   MapLayerSettings _settings = const MapLayerSettings();
+  bool _showOverlayOpacityBar = false;
 
   WaterwayOverlayData _waterwayData = WaterwayOverlayData.empty;
   bool _isLoadingWaterways = false;
   String? _waterwayStatus;
-  Timer? _waterwayDebounce;
+  Timer? _localWaterwayCacheDebounce;
   int _waterwayRequestSeq = 0;
 
   final List<LatLng> _trackPoints = [];
@@ -156,7 +157,7 @@ class _MapPageState extends State<MapPage> {
     ApiService.backendReadyNotifier.removeListener(_onBackendReady);
     ApiService.pendingCountNotifier.removeListener(_onStatusChanged);
     ApiService.lastErrorNotifier.removeListener(_onStatusChanged);
-    _waterwayDebounce?.cancel();
+    _localWaterwayCacheDebounce?.cancel();
     _trackSub?.cancel();
     _activeMbtilesProvider?.dispose();
     _overlayMbtilesProvider?.dispose();
@@ -191,7 +192,7 @@ class _MapPageState extends State<MapPage> {
       }
     } catch (_) {}
     if (_settings.showSeamarks && _isMapReady) {
-      _refreshWaterways();
+      _syncCachedWaterwaysForViewport();
     }
     await _loadSpots();
   }
@@ -218,14 +219,20 @@ class _MapPageState extends State<MapPage> {
   void _updateSettings(MapLayerSettings next) {
     final seamarksToggled = next.showSeamarks != _settings.showSeamarks;
     _syncMbtilesProviders(next);
-    setState(() => _settings = next);
+    setState(() {
+      _settings = next;
+      if (!next.hasAnyOverlay) {
+        _showOverlayOpacityBar = false;
+      }
+    });
     _trackService.saveSettings(next);
 
     if (seamarksToggled) {
       if (next.showSeamarks) {
-        _refreshWaterways();
+        _syncCachedWaterwaysForViewport();
       } else {
-        _waterwayDebounce?.cancel();
+        _localWaterwayCacheDebounce?.cancel();
+        _waterwayRequestSeq++;
         setState(() {
           _waterwayData = WaterwayOverlayData.empty;
           _isLoadingWaterways = false;
@@ -261,13 +268,13 @@ class _MapPageState extends State<MapPage> {
 
   String _shortWaterwayError(Object error) {
     if (error is WaterwayLoadException) {
-      return 'знаки включены • вектор перегружен (${error.summary})';
+      return 'знаки включены • шлюзы/слипы недоступны (${error.summary})';
     }
     if (error is HttpException) {
-      return 'знаки включены • вектор (${error.message})';
+      return 'знаки включены • ошибка сервера (${error.message})';
     }
     if (error is SocketException) {
-      return 'знаки включены • нет сети для вектора';
+      return 'знаки включены • нет сети для загрузки шлюзов';
     }
     if (error is TimeoutException) {
       return 'знаки включены • таймаут сервера';
@@ -275,17 +282,50 @@ class _MapPageState extends State<MapPage> {
     if (error is FormatException) {
       return 'знаки включены • некорректный ответ сервера';
     }
-    return 'знаки включены • вектор временно недоступен';
+    return 'знаки включены • шлюзы/слипы временно недоступны';
   }
 
-  Future<void> _refreshWaterways() async {
+  /// Подхватывает уже сохранённые в памяти/кеше шлюзы и слипы без выхода в сеть.
+  Future<void> _syncCachedWaterwaysForViewport() async {
+    if (!_settings.showSeamarks || !_isMapReady) return;
+    if (_currentZoom < 9.0) {
+      if (!mounted) return;
+      setState(() {
+        _waterwayData = WaterwayOverlayData.empty;
+        _waterwayStatus = 'Водные знаки: приблизьте карту (зум ≥ 9)';
+      });
+      return;
+    }
+
+    final bounds = _mapController.camera.visibleBounds;
+    final cached = await _waterwayService.loadCachedForBounds(bounds);
+    if (!mounted || !_settings.showSeamarks) return;
+
+    if (cached != null) {
+      setState(() {
+        _waterwayData = cached;
+        _waterwayStatus = (cached.fairwayLines.isEmpty && cached.marks.isEmpty)
+            ? 'Шлюзы/слипы (кеш): в этом квадрате нет меток'
+            : 'Шлюзы/слипы (кеш): линий ${cached.fairwayLines.length}, '
+                'меток ${cached.marks.length}';
+      });
+    } else if (!_isLoadingWaterways) {
+      setState(() {
+        _waterwayStatus =
+            'Водные знаки включены • нажмите «Шлюзы / слипы здесь» при необходимости';
+      });
+    }
+  }
+
+  /// Ручная подгрузка шлюзов, плотин, слипов и судового хода в текущем окне.
+  Future<void> _loadWaterwaysHere() async {
     if (!_settings.showSeamarks || !_isMapReady) return;
     if (_currentZoom < 9.0) {
       if (!mounted) return;
       setState(() {
         _waterwayData = WaterwayOverlayData.empty;
         _isLoadingWaterways = false;
-        _waterwayStatus = 'Фарватер: приблизьте карту (зум ≥ 9)';
+        _waterwayStatus = 'Приблизьте карту (зум ≥ 9) для загрузки шлюзов и слипов';
       });
       return;
     }
@@ -295,13 +335,14 @@ class _MapPageState extends State<MapPage> {
     if (mounted) {
       setState(() {
         _isLoadingWaterways = true;
-        _waterwayStatus = 'Фарватер: загрузка судового хода и знаков...';
+        _waterwayStatus = 'Загрузка шлюзов и слипов в этом районе...';
       });
     }
 
     try {
       final data = await _waterwayService.fetchForBounds(
         bounds,
+        forceRefresh: true,
         isStale: () => reqId != _waterwayRequestSeq || !_settings.showSeamarks,
       );
       if (!mounted ||
@@ -314,12 +355,12 @@ class _MapPageState extends State<MapPage> {
         _isLoadingWaterways = false;
         if (data.fairwayLines.isEmpty && data.marks.isEmpty) {
           _waterwayStatus =
-              'Фарватер: в этом квадрате нет отмеченных знаков/хода';
+              'Шлюзы/слипы: в этом квадрате нет отмеченных объектов';
         } else {
           final cacheSuffix = data.fromCache ? ' (кеш)' : '';
           _waterwayStatus =
-              'Фарватер: линий ${data.fairwayLines.length}, '
-              'знаков/слипов ${data.marks.length}$cacheSuffix';
+              'Шлюзы/слипы: линий ${data.fairwayLines.length}, '
+              'меток ${data.marks.length}$cacheSuffix';
         }
       });
     } catch (e) {
@@ -1019,6 +1060,7 @@ class _MapPageState extends State<MapPage> {
 
     final filteredSpots = _spots.where((s) {
       if (_settings.onlyMySpots && !s.isOwnedBy(myId)) return false;
+      if (!_settings.depthFilter.matches(s.depthMeters)) return false;
       if (_settings.fishFilter.isNotEmpty) {
         final q = _settings.fishFilter.toLowerCase();
         if (!s.fishSpecies.toLowerCase().contains(q)) return false;
@@ -1047,6 +1089,9 @@ class _MapPageState extends State<MapPage> {
     }
 
     final activeMbtilesName = _activeMbtilesPathLoaded?.split('/').last;
+    final hasAnyOverlay = _overlayMbtilesProvider != null ||
+        (_settings.overlayTileUrl != null &&
+            _settings.overlayTileUrl!.isNotEmpty);
 
     return Scaffold(
       appBar: AppBar(
@@ -1098,7 +1143,9 @@ class _MapPageState extends State<MapPage> {
             icon: Badge(
               isLabelVisible: _settings.showSeamarks ||
                   _settings.onlyMySpots ||
-                  _settings.fishFilter.isNotEmpty,
+                  _settings.fishFilter.isNotEmpty ||
+                  _settings.depthFilter != DepthFilter.all ||
+                  _settings.hasAnyOverlay,
               child: const Icon(Icons.layers),
             ),
             onPressed: () => showLayersSheet(
@@ -1143,7 +1190,7 @@ class _MapPageState extends State<MapPage> {
                   _safeMove(_myPosition!, 14);
                 }
                 if (_settings.showSeamarks) {
-                  _refreshWaterways();
+                  _syncCachedWaterwaysForViewport();
                 }
               },
               onTap: (_, point) {
@@ -1164,10 +1211,10 @@ class _MapPageState extends State<MapPage> {
                   setState(() => _mapRotationDeg = camera.rotation);
                 }
                 if (_settings.showSeamarks) {
-                  _waterwayDebounce?.cancel();
-                  _waterwayDebounce = Timer(
-                    const Duration(milliseconds: 900),
-                    _refreshWaterways,
+                  _localWaterwayCacheDebounce?.cancel();
+                  _localWaterwayCacheDebounce = Timer(
+                    const Duration(milliseconds: 350),
+                    _syncCachedWaterwaysForViewport,
                   );
                 }
               },
@@ -1208,10 +1255,26 @@ class _MapPageState extends State<MapPage> {
                 ],
               ],
               if (_overlayMbtilesProvider != null)
-                TileLayer(
-                  key: ValueKey('mbtiles-overlay-$_overlayMbtilesPathLoaded'),
-                  tileProvider: _overlayMbtilesProvider!,
-                  maxNativeZoom: 18,
+                Opacity(
+                  opacity: _settings.overlayOpacity.clamp(0.1, 1.0),
+                  child: TileLayer(
+                    key: ValueKey('mbtiles-overlay-$_overlayMbtilesPathLoaded'),
+                    tileProvider: _overlayMbtilesProvider!,
+                    maxNativeZoom: 18,
+                  ),
+                ),
+              if (_settings.overlayTileUrl != null &&
+                  _settings.overlayTileUrl!.isNotEmpty)
+                Opacity(
+                  opacity: _settings.overlayOpacity.clamp(0.1, 1.0),
+                  child: _ManagedOnlineTileLayer(
+                    key: ValueKey(
+                      'url-overlay-${_settings.overlayTileUrl}-$_cacheEpoch',
+                    ),
+                    offlineService: _offlineService,
+                    urlTemplate: _settings.overlayTileUrl!,
+                    maxNativeZoom: 18,
+                  ),
                 ),
               if (_settings.showSeamarks)
                 _ManagedOnlineTileLayer(
@@ -1594,13 +1657,56 @@ class _MapPageState extends State<MapPage> {
             ),
           Positioned(
             left: 12,
+            right: 84,
             bottom: 20,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (_showOverlayOpacityBar && hasAnyOverlay)
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.opacity, size: 18),
+                          const SizedBox(width: 6),
+                          Text(
+                            '${(_settings.overlayOpacity * 100).round()}%',
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelMedium
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          Expanded(
+                            child: Slider(
+                              value: _settings.overlayOpacity.clamp(0.1, 1.0),
+                              min: 0.1,
+                              max: 1.0,
+                              divisions: 18,
+                              onChanged: (v) {
+                                setState(() {
+                                  _settings =
+                                      _settings.copyWith(overlayOpacity: v);
+                                });
+                              },
+                              onChangeEnd: (_) =>
+                                  _trackService.saveSettings(_settings),
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () =>
+                                setState(() => _showOverlayOpacityBar = false),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 Wrap(
                   spacing: 6,
+                  runSpacing: 4,
                   children: [
                     ActionChip(
                       visualDensity: VisualDensity.compact,
@@ -1624,6 +1730,33 @@ class _MapPageState extends State<MapPage> {
                       selected: _settings.showSeamarks,
                       onSelected: (_) => _toggleSeamarks(),
                     ),
+                    if (_settings.showSeamarks)
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: _isLoadingWaterways
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.directions_boat, size: 16),
+                        label: const Text('Шлюзы / слипы здесь'),
+                        onPressed:
+                            _isLoadingWaterways ? null : _loadWaterwaysHere,
+                      ),
+                    if (hasAnyOverlay)
+                      FilterChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.opacity, size: 16),
+                        label: Text(
+                          'Слой ${(_settings.overlayOpacity * 100).round()}%',
+                        ),
+                        selected: _showOverlayOpacityBar,
+                        onSelected: (v) =>
+                            setState(() => _showOverlayOpacityBar = v),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 2),
@@ -1682,9 +1815,7 @@ class _MapPageState extends State<MapPage> {
                                 ),
                                 const SizedBox(width: 6),
                               ],
-                              ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 255),
+                              Flexible(
                                 child: Text(
                                   _waterwayStatus!,
                                   maxLines: 3,
@@ -1728,9 +1859,12 @@ class _MapPageState extends State<MapPage> {
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                'Долгое нажатие — точка или курс',
-                                style: Theme.of(context).textTheme.bodySmall,
+                              Flexible(
+                                child: Text(
+                                  'Долгое нажатие — точка или курс',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
                               ),
                               const SizedBox(width: 6),
                               InkWell(
@@ -1754,17 +1888,14 @@ class _MapPageState extends State<MapPage> {
                             ),
                           ),
                         if (_syncStatusNote != null)
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 250),
-                            child: Text(
-                              _syncStatusNote!,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .labelSmall
-                                  ?.copyWith(color: Colors.red[700]),
-                            ),
+                          Text(
+                            _syncStatusNote!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelSmall
+                                ?.copyWith(color: Colors.red[700]),
                           ),
                       ],
                     ),
