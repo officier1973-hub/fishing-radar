@@ -158,10 +158,8 @@ class WaterwayService {
   String? _lastWorkingTag;
   Future<void>? _inFlightNetwork;
 
-  Future<WaterwayOverlayData> fetchForBounds(
-    LatLngBounds bounds, {
-    bool Function()? isStale,
-  }) async {
+  ({double qSouth, double qWest, double qNorth, double qEast, String cacheKey})
+      _computeQueryBox(LatLngBounds bounds) {
     final s = bounds.south;
     final w = bounds.west;
     final n = bounds.north;
@@ -181,7 +179,20 @@ class WaterwayService {
         '${qSouth.toStringAsFixed(2)}_${qWest.toStringAsFixed(2)}_'
         '${qNorth.toStringAsFixed(2)}_${qEast.toStringAsFixed(2)}';
 
-    final memCached = _memoryCache[cacheKey];
+    return (
+      qSouth: qSouth,
+      qWest: qWest,
+      qNorth: qNorth,
+      qEast: qEast,
+      cacheKey: cacheKey,
+    );
+  }
+
+  /// Проверяет только память и 7-дневный локальный кеш без сетевых запросов.
+  Future<WaterwayOverlayData?> loadCachedForBounds(LatLngBounds bounds) async {
+    final box = _computeQueryBox(bounds);
+
+    final memCached = _memoryCache[box.cacheKey];
     if (memCached != null) {
       return WaterwayOverlayData(
         fairwayLines: memCached.fairwayLines,
@@ -190,10 +201,38 @@ class WaterwayService {
       );
     }
 
-    final diskEntry = await _loadFromDiskCache(cacheKey);
+    final diskEntry = await _loadFromDiskCache(box.cacheKey);
     if (diskEntry != null && !diskEntry.isExpired) {
-      _putMemoryCache(cacheKey, diskEntry.data);
+      _putMemoryCache(box.cacheKey, diskEntry.data);
       return diskEntry.data;
+    }
+
+    return null;
+  }
+
+  Future<WaterwayOverlayData> fetchForBounds(
+    LatLngBounds bounds, {
+    bool forceRefresh = false,
+    bool Function()? isStale,
+  }) async {
+    final box = _computeQueryBox(bounds);
+    final cacheKey = box.cacheKey;
+
+    if (!forceRefresh) {
+      final memCached = _memoryCache[cacheKey];
+      if (memCached != null) {
+        return WaterwayOverlayData(
+          fairwayLines: memCached.fairwayLines,
+          marks: memCached.marks,
+          fromCache: true,
+        );
+      }
+
+      final diskEntry = await _loadFromDiskCache(cacheKey);
+      if (diskEntry != null && !diskEntry.isExpired) {
+        _putMemoryCache(cacheKey, diskEntry.data);
+        return diskEntry.data;
+      }
     }
 
     if (isStale?.call() == true) {
@@ -206,13 +245,15 @@ class WaterwayService {
       if (isStale?.call() == true) {
         return WaterwayOverlayData.empty;
       }
-      final afterWait = _memoryCache[cacheKey];
-      if (afterWait != null) {
-        return WaterwayOverlayData(
-          fairwayLines: afterWait.fairwayLines,
-          marks: afterWait.marks,
-          fromCache: true,
-        );
+      if (!forceRefresh) {
+        final afterWait = _memoryCache[cacheKey];
+        if (afterWait != null) {
+          return WaterwayOverlayData(
+            fairwayLines: afterWait.fairwayLines,
+            marks: afterWait.marks,
+            fromCache: true,
+          );
+        }
       }
     }
 
@@ -221,8 +262,8 @@ class WaterwayService {
 
     try {
       final bbox =
-          '${qSouth.toStringAsFixed(4)},${qWest.toStringAsFixed(4)},'
-          '${qNorth.toStringAsFixed(4)},${qEast.toStringAsFixed(4)}';
+          '${box.qSouth.toStringAsFixed(4)},${box.qWest.toStringAsFixed(4)},'
+          '${box.qNorth.toStringAsFixed(4)},${box.qEast.toStringAsFixed(4)}';
 
       final query = '[out:json][timeout:30];'
           '('
@@ -277,9 +318,10 @@ class WaterwayService {
         }
       }
 
-      if (diskEntry != null) {
-        _putMemoryCache(cacheKey, diskEntry.data);
-        return diskEntry.data;
+      final fallbackDisk = await _loadFromDiskCache(cacheKey);
+      if (fallbackDisk != null) {
+        _putMemoryCache(cacheKey, fallbackDisk.data);
+        return fallbackDisk.data;
       }
 
       throw WaterwayLoadException(errors.join(', '));
