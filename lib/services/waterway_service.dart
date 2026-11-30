@@ -125,19 +125,28 @@ class WaterwayOverlayData {
 }
 
 class WaterwayService {
-  static const List<({String tag, String url, int readTimeoutSec})> _endpoints =
-      [
-    (
-      tag: 'de',
-      url: 'https://overpass-api.de/api/interpreter',
-      readTimeoutSec: 15,
-    ),
-    (
-      tag: 'coffee',
-      url: 'https://overpass.private.coffee/api/interpreter',
-      readTimeoutSec: 26,
-    ),
-  ];
+  static const String _customEndpoint = String.fromEnvironment('OVERPASS_URL');
+
+  static List<({String tag, String url, int readTimeoutSec})> _buildEndpoints() {
+    final list = <({String tag, String url, int readTimeoutSec})>[];
+    final custom = _customEndpoint.trim();
+    if (custom.isNotEmpty) {
+      list.add((tag: 'custom', url: custom, readTimeoutSec: 25));
+    }
+    list.addAll(const [
+      (
+        tag: 'de',
+        url: 'https://overpass-api.de/api/interpreter',
+        readTimeoutSec: 35,
+      ),
+      (
+        tag: 'coffee',
+        url: 'https://overpass.private.coffee/api/interpreter',
+        readTimeoutSec: 35,
+      ),
+    ]);
+    return list;
+  }
 
   static const String _diskCachePrefix = 'waterway_cache_v1_';
   static const String _diskKeysIndexKey = 'waterway_cache_keys_v1';
@@ -147,8 +156,12 @@ class WaterwayService {
   final Map<String, WaterwayOverlayData> _memoryCache = {};
   final Map<String, DateTime> _cooldownUntil = {};
   String? _lastWorkingTag;
+  Future<void>? _inFlightNetwork;
 
-  Future<WaterwayOverlayData> fetchForBounds(LatLngBounds bounds) async {
+  Future<WaterwayOverlayData> fetchForBounds(
+    LatLngBounds bounds, {
+    bool Function()? isStale,
+  }) async {
     final s = bounds.south;
     final w = bounds.west;
     final n = bounds.north;
@@ -183,96 +196,99 @@ class WaterwayService {
       return diskEntry.data;
     }
 
-    final bbox =
-        '${qSouth.toStringAsFixed(4)},${qWest.toStringAsFixed(4)},'
-        '${qNorth.toStringAsFixed(4)},${qEast.toStringAsFixed(4)}';
-
-    final query = '[out:json][timeout:15];'
-        '('
-        'way["waterway"="fairway"]($bbox);'
-        'node["seamark:type"]($bbox);'
-        'node["waterway"="lock_gate"]($bbox);'
-        'node["waterway"="dam"]($bbox);'
-        'node["waterway"="weir"]($bbox);'
-        'node["leisure"="slipway"]($bbox);'
-        ');'
-        'out geom;';
-
-    final now = DateTime.now();
-    final ordered =
-        List<({String tag, String url, int readTimeoutSec})>.from(_endpoints);
-    if (_lastWorkingTag != null) {
-      ordered.sort((a, b) {
-        if (a.tag == _lastWorkingTag) return -1;
-        if (b.tag == _lastWorkingTag) return 1;
-        return 0;
-      });
+    if (isStale?.call() == true) {
+      return WaterwayOverlayData.empty;
     }
 
-    var activeEndpoints = ordered.where((ep) {
-      final until = _cooldownUntil[ep.tag];
-      return until == null || !now.isBefore(until);
-    }).toList();
-    if (activeEndpoints.isEmpty) {
-      _cooldownUntil.clear();
-      activeEndpoints = ordered;
-    }
-
-    final errors = <String>[];
-    var shouldRetryMain = false;
-
-    for (final ep in activeEndpoints) {
-      try {
-        final decoded = await _queryEndpoint(
-          url: ep.url,
-          query: query,
-          readTimeoutSec: ep.readTimeoutSec,
+    // Не отправляем несколько параллельных запросов на публичные серверы
+    while (_inFlightNetwork != null) {
+      await _inFlightNetwork;
+      if (isStale?.call() == true) {
+        return WaterwayOverlayData.empty;
+      }
+      final afterWait = _memoryCache[cacheKey];
+      if (afterWait != null) {
+        return WaterwayOverlayData(
+          fairwayLines: afterWait.fairwayLines,
+          marks: afterWait.marks,
+          fromCache: true,
         );
-        final parsed = _parseResponse(decoded);
-        _lastWorkingTag = ep.tag;
-        _cooldownUntil.remove(ep.tag);
-        _putMemoryCache(cacheKey, parsed);
-        await _saveToDiskCache(cacheKey, parsed);
-        return parsed;
-      } catch (err) {
-        if (ep.tag == 'de' &&
-            err is HttpException &&
-            (err.message.contains('502') || err.message.contains('504'))) {
-          shouldRetryMain = true;
-        } else {
-          _cooldownUntil[ep.tag] = DateTime.now().add(_endpointCooldown);
+      }
+    }
+
+    final completer = Completer<void>();
+    _inFlightNetwork = completer.future;
+
+    try {
+      final bbox =
+          '${qSouth.toStringAsFixed(4)},${qWest.toStringAsFixed(4)},'
+          '${qNorth.toStringAsFixed(4)},${qEast.toStringAsFixed(4)}';
+
+      final query = '[out:json][timeout:30];'
+          '('
+          'way["waterway"="fairway"]($bbox);'
+          'node["seamark:type"]($bbox);'
+          'node["waterway"="lock_gate"]($bbox);'
+          'node["waterway"="dam"]($bbox);'
+          'node["waterway"="weir"]($bbox);'
+          'node["leisure"="slipway"]($bbox);'
+          ');'
+          'out geom qt;';
+
+      final now = DateTime.now();
+      final ordered = _buildEndpoints();
+      if (_lastWorkingTag != null) {
+        ordered.sort((a, b) {
+          if (a.tag == _lastWorkingTag) return -1;
+          if (b.tag == _lastWorkingTag) return 1;
+          return 0;
+        });
+      }
+
+      var activeEndpoints = ordered.where((ep) {
+        final until = _cooldownUntil[ep.tag];
+        return until == null || !now.isBefore(until);
+      }).toList();
+      if (activeEndpoints.isEmpty) {
+        _cooldownUntil.clear();
+        activeEndpoints = ordered;
+      }
+
+      final errors = <String>[];
+      for (final ep in activeEndpoints) {
+        if (isStale?.call() == true) {
+          return WaterwayOverlayData.empty;
         }
-        errors.add('${ep.tag}:${_shortErrTag(err)}');
+        try {
+          final decoded = await _queryEndpoint(
+            url: ep.url,
+            query: query,
+            readTimeoutSec: ep.readTimeoutSec,
+          );
+          final parsed = _parseResponse(decoded);
+          _lastWorkingTag = ep.tag;
+          _cooldownUntil.remove(ep.tag);
+          _putMemoryCache(cacheKey, parsed);
+          await _saveToDiskCache(cacheKey, parsed);
+          return parsed;
+        } catch (err) {
+          _cooldownUntil[ep.tag] = DateTime.now().add(_endpointCooldown);
+          errors.add('${ep.tag}:${_shortErrTag(err)}');
+        }
+      }
+
+      if (diskEntry != null) {
+        _putMemoryCache(cacheKey, diskEntry.data);
+        return diskEntry.data;
+      }
+
+      throw WaterwayLoadException(errors.join(', '));
+    } finally {
+      _inFlightNetwork = null;
+      if (!completer.isCompleted) {
+        completer.complete();
       }
     }
-
-    if (shouldRetryMain) {
-      await Future<void>.delayed(const Duration(milliseconds: 1200));
-      final mainEp = _endpoints.first;
-      try {
-        final decoded = await _queryEndpoint(
-          url: mainEp.url,
-          query: query,
-          readTimeoutSec: mainEp.readTimeoutSec,
-        );
-        final parsed = _parseResponse(decoded);
-        _lastWorkingTag = mainEp.tag;
-        _cooldownUntil.remove(mainEp.tag);
-        _putMemoryCache(cacheKey, parsed);
-        await _saveToDiskCache(cacheKey, parsed);
-        return parsed;
-      } catch (err) {
-        _cooldownUntil[mainEp.tag] = DateTime.now().add(_endpointCooldown);
-        errors.add('${mainEp.tag}-2:${_shortErrTag(err)}');
-      }
-    }
-
-    if (diskEntry != null) {
-      _putMemoryCache(cacheKey, diskEntry.data);
-      return diskEntry.data;
-    }
-
-    throw WaterwayLoadException(errors.join(', '));
   }
 
   Future<Map<String, dynamic>> _queryEndpoint({
