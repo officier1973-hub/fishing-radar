@@ -35,6 +35,34 @@ enum DepthFilter {
   }
 }
 
+class SavedOverlaySource {
+  final String id;
+  final String name;
+  final String urlTemplate;
+
+  const SavedOverlaySource({
+    required this.id,
+    required this.name,
+    required this.urlTemplate,
+  });
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'url_template': urlTemplate,
+    };
+  }
+
+  factory SavedOverlaySource.fromJson(Map<String, dynamic> json) {
+    return SavedOverlaySource(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? 'Слой').toString(),
+      urlTemplate: (json['url_template'] ?? '').toString(),
+    );
+  }
+}
+
 class MapLayerSettings {
   final BaseMapType baseMap;
   final bool showSeamarks;
@@ -104,6 +132,7 @@ class MapLayerSettings {
 class TrackService {
   static const String _tracksKey = 'saved_boat_tracks_v1';
   static const String _settingsKey = 'map_layer_settings_v3';
+  static const String _overlaySourcesKey = 'custom_overlay_sources_v1';
 
   Future<List<BoatTrack>> loadTracks() async {
     final prefs = await SharedPreferences.getInstance();
@@ -179,7 +208,7 @@ class TrackService {
       baseMap:
           BaseMapType.values[baseIdx.clamp(0, BaseMapType.values.length - 1)],
       showSeamarks: map['show_seamarks'] == true,
-      onlyMySpots: map['onlyMySpots'] == true || map['only_my_spots'] == true,
+      onlyMySpots: map['only_my_spots'] == true,
       fishFilter: (map['fish_filter'] ?? '').toString(),
       ringPreset:
           RingPreset.values[ringIdx.clamp(0, RingPreset.values.length - 1)],
@@ -209,6 +238,42 @@ class TrackService {
         'overlay_tile_url': settings.overlayTileUrl,
         'overlay_opacity': settings.overlayOpacity,
       }),
+    );
+  }
+
+  Future<List<SavedOverlaySource>> loadCustomOverlaySources() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_overlaySourcesKey);
+    if (raw == null || raw.isEmpty) return [];
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list
+        .map(
+          (e) => SavedOverlaySource.fromJson(
+            Map<String, dynamic>.from(e as Map),
+          ),
+        )
+        .where((s) => s.urlTemplate.trim().isNotEmpty)
+        .toList();
+  }
+
+  Future<void> saveCustomOverlaySource(SavedOverlaySource source) async {
+    final list = await loadCustomOverlaySources();
+    list.removeWhere((s) => s.id == source.id || s.urlTemplate == source.urlTemplate);
+    list.insert(0, source);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _overlaySourcesKey,
+      jsonEncode(list.map((s) => s.toJson()).toList()),
+    );
+  }
+
+  Future<void> deleteCustomOverlaySource(String id) async {
+    final list = await loadCustomOverlaySources();
+    list.removeWhere((s) => s.id == id);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _overlaySourcesKey,
+      jsonEncode(list.map((s) => s.toJson()).toList()),
     );
   }
 }
