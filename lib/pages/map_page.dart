@@ -300,7 +300,10 @@ class _MapPageState extends State<MapPage> {
     }
 
     try {
-      final data = await _waterwayService.fetchForBounds(bounds);
+      final data = await _waterwayService.fetchForBounds(
+        bounds,
+        isStale: () => reqId != _waterwayRequestSeq || !_settings.showSeamarks,
+      );
       if (!mounted ||
           reqId != _waterwayRequestSeq ||
           !_settings.showSeamarks) {
