@@ -1,10 +1,14 @@
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fishing_radar/models/boat_track.dart';
 import 'package:fishing_radar/models/chat_message.dart';
 import 'package:fishing_radar/models/fishing_spot.dart';
 import 'package:fishing_radar/services/api_service.dart';
 import 'package:fishing_radar/services/gpx_service.dart';
+import 'package:fishing_radar/services/track_service.dart';
+import 'package:fishing_radar/services/waterway_service.dart';
 import 'package:fishing_radar/services/weather_service.dart';
 
 void main() {
@@ -270,6 +274,106 @@ void main() {
       expect(parsed.tracks.length, 1);
       expect(parsed.tracks.first.name, 'Подход к косе');
       expect(parsed.tracks.first.points.length, 2);
+    });
+  });
+
+  group('MapLayerSettings, DepthFilter и WaterwayOverlayData', () {
+    test('DepthFilter корректно фильтрует диапазоны глубин', () {
+      expect(DepthFilter.all.matches(1.5), isTrue);
+      expect(DepthFilter.all.matches(14.0), isTrue);
+
+      expect(DepthFilter.shallow.matches(2.9), isTrue);
+      expect(DepthFilter.shallow.matches(3.0), isFalse);
+
+      expect(DepthFilter.mid.matches(2.9), isFalse);
+      expect(DepthFilter.mid.matches(3.0), isTrue);
+      expect(DepthFilter.mid.matches(7.0), isTrue);
+      expect(DepthFilter.mid.matches(7.1), isFalse);
+
+      expect(DepthFilter.deep.matches(7.0), isFalse);
+      expect(DepthFilter.deep.matches(7.5), isTrue);
+    });
+
+    test('MapLayerSettings ограничивает overlayOpacity в 0.1..1.0 и управляет URL-слоем', () {
+      const defaults = MapLayerSettings();
+      expect(defaults.overlayOpacity, closeTo(0.70, 0.001));
+      expect(defaults.hasAnyOverlay, isFalse);
+
+      final tooLow = defaults.copyWith(overlayOpacity: 0.0);
+      expect(tooLow.overlayOpacity, closeTo(0.10, 0.001));
+
+      final tooHigh = defaults.copyWith(overlayOpacity: 2.5);
+      expect(tooHigh.overlayOpacity, closeTo(1.0, 0.001));
+
+      final withUrl = defaults.copyWith(
+        overlayTileUrl: 'https://tiles.example.com/mende/{z}/{x}/{y}.png',
+      );
+      expect(withUrl.hasAnyOverlay, isTrue);
+
+      final cleared = withUrl.copyWith(clearOverlayTileUrl: true);
+      expect(cleared.overlayTileUrl, isNull);
+      expect(cleared.hasAnyOverlay, isFalse);
+    });
+
+    test('TrackService сохраняет и восстанавливает прозрачность, URL-слой и DepthFilter', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      final trackService = TrackService();
+
+      const settings = MapLayerSettings(
+        baseMap: BaseMapType.hybrid,
+        showSeamarks: true,
+        depthFilter: DepthFilter.mid,
+        overlayMbtilesPath: '/data/volga_depth.mbtiles',
+        overlayTileUrl: 'https://tiles.example.com/genshtab/{z}/{x}/{y}.png',
+        overlayOpacity: 0.55,
+      );
+
+      await trackService.saveSettings(settings);
+      final restored = await trackService.loadSettings();
+
+      expect(restored.baseMap, BaseMapType.hybrid);
+      expect(restored.showSeamarks, isTrue);
+      expect(restored.depthFilter, DepthFilter.mid);
+      expect(restored.overlayMbtilesPath, '/data/volga_depth.mbtiles');
+      expect(
+        restored.overlayTileUrl,
+        'https://tiles.example.com/genshtab/{z}/{x}/{y}.png',
+      );
+      expect(restored.overlayOpacity, closeTo(0.55, 0.001));
+    });
+
+    test('WaterwayOverlayData сериализуется и loadCachedForBounds возвращает null на пустом кеше', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      const original = WaterwayOverlayData(
+        fairwayLines: [
+          [LatLng(53.20, 50.15), LatLng(53.22, 50.17)],
+        ],
+        marks: [
+          WaterwayMark(
+            point: LatLng(53.21, 50.16),
+            kind: WaterwayMarkKind.slipway,
+            title: 'Слип: Городской',
+            detail: 'Место спуска/подъёма лодки',
+          ),
+        ],
+      );
+
+      final restored = WaterwayOverlayData.fromJson(original.toJson());
+      expect(restored.fairwayLines.length, 1);
+      expect(restored.fairwayLines.first.length, 2);
+      expect(restored.marks.length, 1);
+      expect(restored.marks.first.kind, WaterwayMarkKind.slipway);
+      expect(restored.fromCache, isTrue);
+
+      final bounds = LatLngBounds.fromPoints(const [
+        LatLng(53.15, 50.10),
+        LatLng(53.25, 50.20),
+      ]);
+      final cached = await WaterwayService().loadCachedForBounds(bounds);
+      expect(cached, isNull);
     });
   });
 }
