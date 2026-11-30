@@ -22,6 +22,83 @@ String formatDuration(Duration d) {
   return h > 0 ? '$hч $mм' : '$m:$s';
 }
 
+Future<String?> _promptOverlayTileUrl(
+  BuildContext context,
+  String? currentUrl,
+) async {
+  final ctrl = TextEditingController(text: currentUrl ?? '');
+  String? errorText;
+
+  final result = await showDialog<String>(
+    context: context,
+    builder: (dCtx) => StatefulBuilder(
+      builder: (dCtx, setDialogState) {
+        return AlertDialog(
+          title: const Text('Слой исторической карты / лоции'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Укажите шаблон URL тайлов (Генштаб, Менде, лоция) с переменными {z}, {x}, {y}:',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctrl,
+                  keyboardType: TextInputType.url,
+                  decoration: InputDecoration(
+                    labelText: 'URL тайлов',
+                    hintText: 'https://example.com/tiles/{z}/{x}/{y}.png',
+                    errorText: errorText,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            if (currentUrl != null && currentUrl.isNotEmpty)
+              TextButton(
+                onPressed: () => Navigator.of(dCtx).pop(''),
+                child: const Text('Очистить'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(null),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final v = ctrl.text.trim();
+                if (v.isEmpty) {
+                  Navigator.of(dCtx).pop('');
+                  return;
+                }
+                final uri = Uri.tryParse(v);
+                final validScheme =
+                    uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
+                final hasCoords =
+                    v.contains('{z}') && v.contains('{x}') && v.contains('{y}');
+                if (!validScheme || !hasCoords) {
+                  setDialogState(() {
+                    errorText = 'Нужен http(s)://... с {z}, {x} и {y}';
+                  });
+                  return;
+                }
+                Navigator.of(dCtx).pop(v);
+              },
+              child: const Text('Применить'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+  ctrl.dispose();
+  return result;
+}
+
 Future<void> showLayersSheet({
   required BuildContext context,
   required MapLayerSettings current,
@@ -45,6 +122,9 @@ Future<void> showLayersSheet({
 
           final activeFile = local.activeMbtilesPath?.split('/').last;
           final overlayFile = local.overlayMbtilesPath?.split('/').last;
+          final overlayUrl = local.overlayTileUrl;
+          final hasOverlay = overlayFile != null ||
+              (overlayUrl != null && overlayUrl.isNotEmpty);
 
           return SafeArea(
             child: SingleChildScrollView(
@@ -140,13 +220,13 @@ Future<void> showLayersSheet({
                       ),
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   if (overlayFile != null)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.layers),
-                      title: Text('Доп. слой: $overlayFile'),
-                      subtitle: const Text('Подключённый пакет .mbtiles'),
+                      title: Text('Верхний слой: $overlayFile'),
+                      subtitle: const Text('Локальный пакет .mbtiles'),
                       trailing: TextButton(
                         onPressed: () => update(
                           local.copyWith(clearOverlayMbtiles: true),
@@ -154,11 +234,62 @@ Future<void> showLayersSheet({
                         child: const Text('Снять'),
                       ),
                     ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.history_edu_outlined),
+                    title: const Text('Историческая карта / лоция (URL)'),
+                    subtitle: Text(
+                      overlayUrl != null && overlayUrl.isNotEmpty
+                          ? overlayUrl
+                          : 'Наложить Генштаб, Менде или свою карту тайлов',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: TextButton(
+                      onPressed: () async {
+                        final nextUrl =
+                            await _promptOverlayTileUrl(ctx, overlayUrl);
+                        if (nextUrl == null || !ctx.mounted) return;
+                        if (nextUrl.isEmpty) {
+                          update(local.copyWith(clearOverlayTileUrl: true));
+                        } else {
+                          update(local.copyWith(overlayTileUrl: nextUrl));
+                        }
+                      },
+                      child: Text(
+                        overlayUrl != null && overlayUrl.isNotEmpty
+                            ? 'Изменить'
+                            : 'Указать',
+                      ),
+                    ),
+                  ),
+                  if (hasOverlay) ...[
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        const Icon(Icons.opacity, size: 18),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Прозрачность верхнего слоя: ${(local.overlayOpacity * 100).round()}%',
+                          style: Theme.of(ctx).textTheme.labelLarge,
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: local.overlayOpacity.clamp(0.1, 1.0),
+                      min: 0.1,
+                      max: 1.0,
+                      divisions: 18,
+                      label: '${(local.overlayOpacity * 100).round()}%',
+                      onChanged: (v) =>
+                          update(local.copyWith(overlayOpacity: v)),
+                    ),
+                  ],
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Водные знаки и фарватер'),
                     subtitle: const Text(
-                      'Бакены, створы и судовой ход (на судоходных реках при зуме 9–17)',
+                      'Лёгкий слой знаков (зум 9–17); шлюзы и слипы — по кнопке на карте',
                     ),
                     value: local.showSeamarks,
                     onChanged: (v) => update(local.copyWith(showSeamarks: v)),
@@ -185,6 +316,24 @@ Future<void> showLayersSheet({
                         selected: local.ringPreset == preset,
                         onSelected: (_) =>
                             update(local.copyWith(ringPreset: preset)),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Фильтр по глубине',
+                    style: Theme.of(ctx).textTheme.labelLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: DepthFilter.values.map((df) {
+                      return ChoiceChip(
+                        label: Text(df.label),
+                        selected: local.depthFilter == df,
+                        onSelected: (_) =>
+                            update(local.copyWith(depthFilter: df)),
                       );
                     }).toList(),
                   ),
@@ -291,7 +440,7 @@ Future<void> showOfflineCacheSheet({
             } else {
               statusMessage =
                   'Файл «${info.fileName}» (${OfflineMapService.formatFileSize(info.sizeBytes)}) готов. '
-                  'Нажмите «Основа» или «Слой» ниже.';
+                  'Нажмите «Основа карты» или «Верхний слой» ниже.';
             }
           });
         } catch (e) {
@@ -369,7 +518,7 @@ Future<void> showOfflineCacheSheet({
                   const SizedBox(height: 4),
                   const Text(
                     'Скачанный пакет .mbtiles работает на 100% без интернета — '
-                    'можно выбрать с телефона, по ссылке или из облака.',
+                    'подойдут лоции, карты глубин и старые карты Генштаба/Менде.',
                     style: TextStyle(fontSize: 13),
                   ),
                   const SizedBox(height: 10),
@@ -505,6 +654,39 @@ Future<void> showOfflineCacheSheet({
                       statusMessage!,
                       style: TextStyle(
                         color: Theme.of(ctx).colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                  if (settings.hasAnyOverlay) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: Theme.of(ctx).colorScheme.outlineVariant,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Прозрачность верхнего слоя: ${(settings.overlayOpacity * 100).round()}%',
+                            style: Theme.of(ctx).textTheme.labelLarge,
+                          ),
+                          Slider(
+                            value: settings.overlayOpacity.clamp(0.1, 1.0),
+                            min: 0.1,
+                            max: 1.0,
+                            divisions: 18,
+                            label: '${(settings.overlayOpacity * 100).round()}%',
+                            onChanged: (v) => updateSettings(
+                              settings.copyWith(overlayOpacity: v),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
