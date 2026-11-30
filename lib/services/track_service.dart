@@ -44,6 +44,8 @@ class MapLayerSettings {
   final DepthFilter depthFilter;
   final String? activeMbtilesPath;
   final String? overlayMbtilesPath;
+  final String? overlayTileUrl;
+  final double overlayOpacity;
 
   const MapLayerSettings({
     this.baseMap = BaseMapType.standard,
@@ -54,7 +56,13 @@ class MapLayerSettings {
     this.depthFilter = DepthFilter.all,
     this.activeMbtilesPath,
     this.overlayMbtilesPath,
+    this.overlayTileUrl,
+    this.overlayOpacity = 0.70,
   });
+
+  bool get hasAnyOverlay =>
+      (overlayMbtilesPath != null && overlayMbtilesPath!.isNotEmpty) ||
+      (overlayTileUrl != null && overlayTileUrl!.trim().isNotEmpty);
 
   MapLayerSettings copyWith({
     BaseMapType? baseMap,
@@ -67,6 +75,9 @@ class MapLayerSettings {
     bool clearActiveMbtiles = false,
     String? overlayMbtilesPath,
     bool clearOverlayMbtiles = false,
+    String? overlayTileUrl,
+    bool clearOverlayTileUrl = false,
+    double? overlayOpacity,
   }) {
     return MapLayerSettings(
       baseMap: baseMap ?? this.baseMap,
@@ -81,6 +92,11 @@ class MapLayerSettings {
       overlayMbtilesPath: clearOverlayMbtiles
           ? null
           : (overlayMbtilesPath ?? this.overlayMbtilesPath),
+      overlayTileUrl: clearOverlayTileUrl
+          ? null
+          : (overlayTileUrl ?? this.overlayTileUrl),
+      overlayOpacity:
+          (overlayOpacity ?? this.overlayOpacity).clamp(0.1, 1.0).toDouble(),
     );
   }
 }
@@ -156,11 +172,14 @@ class TrackService {
     final baseIdx = (map['base_map'] as num?)?.toInt() ?? 0;
     final ringIdx = (map['ring_preset'] as num?)?.toInt() ?? 2;
     final depthIdx = (map['depth_filter'] as num?)?.toInt() ?? 0;
+    final rawOpacity = (map['overlay_opacity'] as num?)?.toDouble() ?? 0.70;
+    final rawOverlayUrl = map['overlay_tile_url']?.toString().trim();
+
     return MapLayerSettings(
       baseMap:
           BaseMapType.values[baseIdx.clamp(0, BaseMapType.values.length - 1)],
       showSeamarks: map['show_seamarks'] == true,
-      onlyMySpots: map['only_my_spots'] == true,
+      onlyMySpots: map['onlyMySpots'] == true || map['only_my_spots'] == true,
       fishFilter: (map['fish_filter'] ?? '').toString(),
       ringPreset:
           RingPreset.values[ringIdx.clamp(0, RingPreset.values.length - 1)],
@@ -168,6 +187,9 @@ class TrackService {
           DepthFilter.values[depthIdx.clamp(0, DepthFilter.values.length - 1)],
       activeMbtilesPath: map['active_mbtiles_path']?.toString(),
       overlayMbtilesPath: map['overlay_mbtiles_path']?.toString(),
+      overlayTileUrl:
+          (rawOverlayUrl == null || rawOverlayUrl.isEmpty) ? null : rawOverlayUrl,
+      overlayOpacity: rawOpacity.clamp(0.1, 1.0).toDouble(),
     );
   }
 
@@ -184,6 +206,8 @@ class TrackService {
         'depth_filter': settings.depthFilter.index,
         'active_mbtiles_path': settings.activeMbtilesPath,
         'overlay_mbtiles_path': settings.overlayMbtilesPath,
+        'overlay_tile_url': settings.overlayTileUrl,
+        'overlay_opacity': settings.overlayOpacity,
       }),
     );
   }
