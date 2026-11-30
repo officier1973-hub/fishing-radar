@@ -7,6 +7,7 @@ import 'package:fishing_radar/models/chat_message.dart';
 import 'package:fishing_radar/models/fishing_spot.dart';
 import 'package:fishing_radar/services/api_service.dart';
 import 'package:fishing_radar/services/gpx_service.dart';
+import 'package:fishing_radar/services/offline_map_service.dart';
 import 'package:fishing_radar/services/track_service.dart';
 import 'package:fishing_radar/services/waterway_service.dart';
 import 'package:fishing_radar/services/weather_service.dart';
@@ -315,7 +316,7 @@ void main() {
       expect(cleared.hasAnyOverlay, isFalse);
     });
 
-    test('TrackService сохраняет и восстанавливает прозрачность, URL-слой и DepthFilter', () async {
+    test('TrackService сохраняет настройки и каталог пользовательских URL-слоёв', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       SharedPreferences.setMockInitialValues({});
       final trackService = TrackService();
@@ -325,7 +326,7 @@ void main() {
         showSeamarks: true,
         depthFilter: DepthFilter.mid,
         overlayMbtilesPath: '/data/volga_depth.mbtiles',
-        overlayTileUrl: 'https://tiles.example.com/genshtab/{z}/{x}/{y}.png',
+        overlayTileUrl: 'https://tiles.example.com/genshtab/{z}/{x}/{-y}.png',
         overlayOpacity: 0.55,
       );
 
@@ -338,9 +339,23 @@ void main() {
       expect(restored.overlayMbtilesPath, '/data/volga_depth.mbtiles');
       expect(
         restored.overlayTileUrl,
-        'https://tiles.example.com/genshtab/{z}/{x}/{y}.png',
+        'https://tiles.example.com/genshtab/{z}/{x}/{-y}.png',
       );
       expect(restored.overlayOpacity, closeTo(0.55, 0.001));
+
+      const source = SavedOverlaySource(
+        id: 'src-1',
+        name: 'Генштаб',
+        urlTemplate: 'https://tiles.example.com/genshtab/{z}/{x}/{-y}.png',
+      );
+      await trackService.saveCustomOverlaySource(source);
+      final sources = await trackService.loadCustomOverlaySources();
+      expect(sources.length, 1);
+      expect(sources.first.name, 'Генштаб');
+
+      await trackService.deleteCustomOverlaySource('src-1');
+      final afterDelete = await trackService.loadCustomOverlaySources();
+      expect(afterDelete, isEmpty);
     });
 
     test('WaterwayOverlayData сериализуется и loadCachedForBounds возвращает null на пустом кеше', () async {
@@ -374,6 +389,58 @@ void main() {
       ]);
       final cached = await WaterwayService().loadCachedForBounds(bounds);
       expect(cached, isNull);
+    });
+  });
+
+  group('OfflineMapService (сетка тайлов, TMS и ID слоёв)', () {
+    test('resolveTileUrl подставляет XYZ, TMS {-y} и поддомен {s}', () {
+      expect(
+        OfflineMapService.resolveTileUrl(
+          'https://tiles.example.com/{z}/{x}/{y}.png',
+          10,
+          654,
+          330,
+        ),
+        'https://tiles.example.com/10/654/330.png',
+      );
+      expect(
+        OfflineMapService.resolveTileUrl(
+          'https://{s}.example.com/{z}/{x}/{-y}.png',
+          10,
+          654,
+          330,
+        ),
+        'https://a.example.com/10/654/693.png',
+      );
+    });
+
+    test('buildTileGrid и countTilesInBounds возвращают согласованную сетку', () {
+      final bounds = LatLngBounds.fromPoints(const [
+        LatLng(53.18, 50.10),
+        LatLng(53.22, 50.18),
+      ]);
+      final count = OfflineMapService.countTilesInBounds(bounds, 12, 13);
+      final grid = OfflineMapService.buildTileGrid(bounds, 12, 13);
+
+      expect(count, greaterThan(0));
+      expect(grid.length, count);
+      expect(grid.every((t) => t.z == 12 || t.z == 13), isTrue);
+    });
+
+    test('overlayLayerIdForUrl стабилен и различает разные URL', () {
+      final a1 = OfflineMapService.overlayLayerIdForUrl(
+        'https://a.example.com/{z}/{x}/{y}.png',
+      );
+      final a2 = OfflineMapService.overlayLayerIdForUrl(
+        'https://a.example.com/{z}/{x}/{y}.png',
+      );
+      final b = OfflineMapService.overlayLayerIdForUrl(
+        'https://b.example.com/{z}/{x}/{-y}.png',
+      );
+
+      expect(a1, a2);
+      expect(a1, isNot(b));
+      expect(a1.startsWith('overlay_'), isTrue);
     });
   });
 }
