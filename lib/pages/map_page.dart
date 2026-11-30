@@ -175,10 +175,14 @@ class _MapPageState extends State<MapPage> {
 
   Future<void> _initData() async {
     try {
+      await _offlineService.initRegionTileIndex();
       final savedSettings = await _trackService.loadSettings();
       _syncMbtilesProviders(savedSettings);
       if (mounted) {
-        setState(() => _settings = savedSettings);
+        setState(() {
+          _settings = savedSettings;
+          _cacheEpoch++;
+        });
       }
 
       final pos = await _locationService.getCurrentPosition();
@@ -1074,6 +1078,9 @@ class _MapPageState extends State<MapPage> {
     final baseFallbackUrl = _settings.baseMap == BaseMapType.standard
         ? _standardFallbackUrl
         : _satelliteFallbackUrl;
+    final baseLayerId = _settings.baseMap == BaseMapType.standard
+        ? OfflineMapService.layerIdStandard
+        : OfflineMapService.layerIdSatellite;
 
     final navOrigin = _myPosition ?? _currentCenter;
     double? navDistanceMeters;
@@ -1089,9 +1096,9 @@ class _MapPageState extends State<MapPage> {
     }
 
     final activeMbtilesName = _activeMbtilesPathLoaded?.split('/').last;
-    final hasAnyOverlay = _overlayMbtilesProvider != null ||
-        (_settings.overlayTileUrl != null &&
-            _settings.overlayTileUrl!.isNotEmpty);
+    final overlayUrl = _settings.overlayTileUrl?.trim();
+    final hasOverlayUrl = overlayUrl != null && overlayUrl.isNotEmpty;
+    final hasAnyOverlay = _overlayMbtilesProvider != null || hasOverlayUrl;
 
     return Scaffold(
       appBar: AppBar(
@@ -1134,8 +1141,12 @@ class _MapPageState extends State<MapPage> {
               context: context,
               offlineService: _offlineService,
               currentSettings: _settings,
+              visibleBounds:
+                  _isMapReady ? _mapController.camera.visibleBounds : null,
+              currentZoom: _currentZoom,
               onSettingsChanged: _updateSettings,
               onCacheCleared: () => setState(() => _cacheEpoch++),
+              onRegionTilesChanged: () => setState(() => _cacheEpoch++),
             ),
           ),
           IconButton(
@@ -1151,6 +1162,7 @@ class _MapPageState extends State<MapPage> {
             onPressed: () => showLayersSheet(
               context: context,
               current: _settings,
+              trackService: _trackService,
               onChanged: _updateSettings,
               onOpenGpx: _openGpxExchangeSheet,
             ),
@@ -1232,6 +1244,7 @@ class _MapPageState extends State<MapPage> {
                     'online-base-${_settings.baseMap.name}-$_cacheEpoch',
                   ),
                   offlineService: _offlineService,
+                  layerId: baseLayerId,
                   urlTemplate: baseUrl,
                   fallbackUrl: baseFallbackUrl,
                   maxNativeZoom:
@@ -1263,23 +1276,22 @@ class _MapPageState extends State<MapPage> {
                     maxNativeZoom: 18,
                   ),
                 ),
-              if (_settings.overlayTileUrl != null &&
-                  _settings.overlayTileUrl!.isNotEmpty)
+              if (hasOverlayUrl)
                 Opacity(
                   opacity: _settings.overlayOpacity.clamp(0.1, 1.0),
                   child: _ManagedOnlineTileLayer(
-                    key: ValueKey(
-                      'url-overlay-${_settings.overlayTileUrl}-$_cacheEpoch',
-                    ),
+                    key: ValueKey('url-overlay-$overlayUrl-$_cacheEpoch'),
                     offlineService: _offlineService,
-                    urlTemplate: _settings.overlayTileUrl!,
-                    maxNativeZoom: 18,
+                    layerId: OfflineMapService.overlayLayerIdForUrl(overlayUrl),
+                    urlTemplate: overlayUrl,
+                    maxNativeZoom: 17,
                   ),
                 ),
               if (_settings.showSeamarks)
                 _ManagedOnlineTileLayer(
                   key: ValueKey('seamarks-overlay-$_cacheEpoch'),
                   offlineService: _offlineService,
+                  layerId: OfflineMapService.layerIdSeamarks,
                   urlTemplate: OfflineMapService.seamarkUrlTemplate,
                   minNativeZoom: 9,
                   maxNativeZoom: 17,
@@ -1994,6 +2006,7 @@ class _MapPageState extends State<MapPage> {
 
 class _ManagedOnlineTileLayer extends StatefulWidget {
   final OfflineMapService offlineService;
+  final String? layerId;
   final String urlTemplate;
   final String? fallbackUrl;
   final int minNativeZoom;
@@ -2002,6 +2015,7 @@ class _ManagedOnlineTileLayer extends StatefulWidget {
   const _ManagedOnlineTileLayer({
     super.key,
     required this.offlineService,
+    this.layerId,
     required this.urlTemplate,
     this.fallbackUrl,
     this.minNativeZoom = 0,
@@ -2024,6 +2038,11 @@ class _ManagedOnlineTileLayerState extends State<_ManagedOnlineTileLayer> {
 
   TileProvider _createProvider() {
     try {
+      if (widget.layerId != null) {
+        return widget.offlineService.createLayeredTileProvider(
+          layerId: widget.layerId!,
+        );
+      }
       return widget.offlineService.createTileProvider();
     } catch (_) {
       return NetworkTileProvider();
