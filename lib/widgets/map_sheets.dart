@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:intl/intl.dart';
 import '../models/boat_track.dart';
 import '../models/fishing_spot.dart';
@@ -22,35 +23,49 @@ String formatDuration(Duration d) {
   return h > 0 ? '$hч $mм' : '$m:$s';
 }
 
-Future<String?> _promptOverlayTileUrl(
-  BuildContext context,
-  String? currentUrl,
-) async {
-  final ctrl = TextEditingController(text: currentUrl ?? '');
+Future<SavedOverlaySource?> _promptAddOverlaySource(
+  BuildContext context, {
+  String? initialName,
+  String? initialUrl,
+}) async {
+  final nameCtrl = TextEditingController(
+    text: initialName ?? 'Историческая карта / лоция',
+  );
+  final urlCtrl = TextEditingController(text: initialUrl ?? '');
   String? errorText;
 
-  final result = await showDialog<String>(
+  final result = await showDialog<SavedOverlaySource>(
     context: context,
     builder: (dCtx) => StatefulBuilder(
       builder: (dCtx, setDialogState) {
         return AlertDialog(
-          title: const Text('Слой исторической карты / лоции'),
+          title: const Text('Добавить URL-слой (XYZ / TMS)'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Укажите шаблон URL тайлов (Генштаб, Менде, лоция) с переменными {z}, {x}, {y}:',
+                  'Поддерживаются стандартные XYZ ({y}), TMS ({-y}) и поддомены ({s}):',
                   style: TextStyle(fontSize: 13),
                 ),
                 const SizedBox(height: 10),
                 TextField(
-                  controller: ctrl,
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Название слоя',
+                    hintText: 'Например: Генштаб 1 км',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: urlCtrl,
                   keyboardType: TextInputType.url,
+                  maxLines: 2,
                   decoration: InputDecoration(
-                    labelText: 'URL тайлов',
-                    hintText: 'https://example.com/tiles/{z}/{x}/{y}.png',
+                    labelText: 'Шаблон URL тайлов',
+                    hintText: 'https://example.com/{z}/{x}/{-y}.png',
                     errorText: errorText,
                     border: const OutlineInputBorder(),
                   ),
@@ -59,43 +74,45 @@ Future<String?> _promptOverlayTileUrl(
             ),
           ),
           actions: [
-            if (currentUrl != null && currentUrl.isNotEmpty)
-              TextButton(
-                onPressed: () => Navigator.of(dCtx).pop(''),
-                child: const Text('Очистить'),
-              ),
             TextButton(
               onPressed: () => Navigator.of(dCtx).pop(null),
               child: const Text('Отмена'),
             ),
             FilledButton(
               onPressed: () {
-                final v = ctrl.text.trim();
-                if (v.isEmpty) {
-                  Navigator.of(dCtx).pop('');
-                  return;
-                }
+                final name = nameCtrl.text.trim().isEmpty
+                    ? 'Слой URL'
+                    : nameCtrl.text.trim();
+                final v = urlCtrl.text.trim();
                 final uri = Uri.tryParse(v);
                 final validScheme =
                     uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
-                final hasCoords =
-                    v.contains('{z}') && v.contains('{x}') && v.contains('{y}');
+                final hasCoords = v.contains('{z}') &&
+                    v.contains('{x}') &&
+                    (v.contains('{y}') || v.contains('{-y}'));
                 if (!validScheme || !hasCoords) {
                   setDialogState(() {
-                    errorText = 'Нужен http(s)://... с {z}, {x} и {y}';
+                    errorText = 'Нужен http(s)://... с {z}, {x} и {y} или {-y}';
                   });
                   return;
                 }
-                Navigator.of(dCtx).pop(v);
+                Navigator.of(dCtx).pop(
+                  SavedOverlaySource(
+                    id: DateTime.now().millisecondsSinceEpoch.toString(),
+                    name: name,
+                    urlTemplate: v,
+                  ),
+                );
               },
-              child: const Text('Применить'),
+              child: const Text('Сохранить и включить'),
             ),
           ],
         );
       },
     ),
   );
-  ctrl.dispose();
+  nameCtrl.dispose();
+  urlCtrl.dispose();
   return result;
 }
 
@@ -103,9 +120,11 @@ Future<void> showLayersSheet({
   required BuildContext context,
   required MapLayerSettings current,
   required ValueChanged<MapLayerSettings> onChanged,
+  TrackService? trackService,
   VoidCallback? onOpenGpx,
 }) {
   const popularFish = ['', 'Судак', 'Щука', 'Окунь', 'Лещ', 'Карп'];
+  final ts = trackService ?? TrackService();
 
   return showModalBottomSheet<void>(
     context: context,
@@ -113,6 +132,8 @@ Future<void> showLayersSheet({
     isScrollControlled: true,
     builder: (ctx) {
       var local = current;
+      var sourcesTick = 0;
+
       return StatefulBuilder(
         builder: (ctx, setSheetState) {
           void update(MapLayerSettings next) {
@@ -125,6 +146,8 @@ Future<void> showLayersSheet({
           final overlayUrl = local.overlayTileUrl;
           final hasOverlay = overlayFile != null ||
               (overlayUrl != null && overlayUrl.isNotEmpty);
+          final isTopoSelected =
+              overlayUrl == OfflineMapService.topoReliefUrlTemplate;
 
           return SafeArea(
             child: SingleChildScrollView(
@@ -220,7 +243,7 @@ Future<void> showLayersSheet({
                       ),
                     ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   if (overlayFile != null)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
@@ -234,37 +257,116 @@ Future<void> showLayersSheet({
                         child: const Text('Снять'),
                       ),
                     ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.history_edu_outlined),
-                    title: const Text('Историческая карта / лоция (URL)'),
-                    subtitle: Text(
-                      overlayUrl != null && overlayUrl.isNotEmpty
-                          ? overlayUrl
-                          : 'Наложить Генштаб, Менде или свою карту тайлов',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: TextButton(
-                      onPressed: () async {
-                        final nextUrl =
-                            await _promptOverlayTileUrl(ctx, overlayUrl);
-                        if (nextUrl == null || !ctx.mounted) return;
-                        if (nextUrl.isEmpty) {
-                          update(local.copyWith(clearOverlayTileUrl: true));
-                        } else {
-                          update(local.copyWith(overlayTileUrl: nextUrl));
-                        }
-                      },
-                      child: Text(
-                        overlayUrl != null && overlayUrl.isNotEmpty
-                            ? 'Изменить'
-                            : 'Указать',
-                      ),
-                    ),
+                  Text(
+                    'Каталог верхних слоёв (рельеф / лоция / история)',
+                    style: Theme.of(ctx).textTheme.labelLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  FutureBuilder<List<SavedOverlaySource>>(
+                    key: ValueKey('overlay-sources-$sourcesTick'),
+                    future: ts.loadCustomOverlaySources(),
+                    builder: (_, snap) {
+                      final customSources = snap.data ?? [];
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              FilterChip(
+                                avatar: const Icon(Icons.terrain, size: 16),
+                                label: const Text('Рельеф берегов'),
+                                selected: isTopoSelected,
+                                onSelected: (v) => update(
+                                  v
+                                      ? local.copyWith(
+                                          overlayTileUrl: OfflineMapService
+                                              .topoReliefUrlTemplate,
+                                        )
+                                      : local.copyWith(
+                                          clearOverlayTileUrl: true,
+                                        ),
+                                ),
+                              ),
+                              ...customSources.map((src) {
+                                final isSelected =
+                                    overlayUrl == src.urlTemplate;
+                                return InputChip(
+                                  avatar:
+                                      const Icon(Icons.history_edu, size: 16),
+                                  label: Text(src.name),
+                                  selected: isSelected,
+                                  onSelected: (v) => update(
+                                    v
+                                        ? local.copyWith(
+                                            overlayTileUrl: src.urlTemplate,
+                                          )
+                                        : local.copyWith(
+                                            clearOverlayTileUrl: true,
+                                          ),
+                                  ),
+                                  onDeleted: () async {
+                                    await ts.deleteCustomOverlaySource(src.id);
+                                    if (isSelected) {
+                                      update(
+                                        local.copyWith(
+                                          clearOverlayTileUrl: true,
+                                        ),
+                                      );
+                                    }
+                                    if (!ctx.mounted) return;
+                                    setSheetState(() => sourcesTick++);
+                                  },
+                                );
+                              }),
+                              ActionChip(
+                                avatar: const Icon(Icons.add_link, size: 16),
+                                label: const Text('Добавить URL (XYZ/TMS)'),
+                                onPressed: () async {
+                                  final added =
+                                      await _promptAddOverlaySource(ctx);
+                                  if (added == null || !ctx.mounted) return;
+                                  await ts.saveCustomOverlaySource(added);
+                                  update(
+                                    local.copyWith(
+                                      overlayTileUrl: added.urlTemplate,
+                                    ),
+                                  );
+                                  if (!ctx.mounted) return;
+                                  setSheetState(() => sourcesTick++);
+                                },
+                              ),
+                            ],
+                          ),
+                          if (overlayUrl != null && overlayUrl.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'Активный URL: $overlayUrl',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(ctx).textTheme.bodySmall,
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => update(
+                                      local.copyWith(clearOverlayTileUrl: true),
+                                    ),
+                                    child: const Text('Снять'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                   if (hasOverlay) ...[
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 6),
                     Row(
                       children: [
                         const Icon(Icons.opacity, size: 18),
@@ -389,7 +491,10 @@ Future<void> showOfflineCacheSheet({
   required OfflineMapService offlineService,
   required MapLayerSettings currentSettings,
   required ValueChanged<MapLayerSettings> onSettingsChanged,
+  LatLngBounds? visibleBounds,
+  double currentZoom = 13.0,
   VoidCallback? onCacheCleared,
+  VoidCallback? onRegionTilesChanged,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -404,6 +509,19 @@ Future<void> showOfflineCacheSheet({
       var totalBytes = -1;
       String? downloadingName;
       String? statusMessage;
+
+      var isRegionDownloading = false;
+      var isRegionCancelled = false;
+      var regionProcessed = 0;
+      var regionTotal = 0;
+      var regionBytes = 0;
+      var selectedMaxZoom = currentZoom.round().clamp(13, 15);
+      var selectedRegionLayerId = switch (currentSettings.baseMap) {
+        BaseMapType.standard => OfflineMapService.layerIdStandard,
+        BaseMapType.satellite ||
+        BaseMapType.hybrid =>
+          OfflineMapService.layerIdSatellite,
+      };
 
       Future<void> startUrlDownload(
         StateSetter setSheetState,
@@ -460,6 +578,56 @@ Future<void> showOfflineCacheSheet({
             onSettingsChanged(next);
           }
 
+          final overlayUrl = settings.overlayTileUrl?.trim();
+          final hasOverlayUrl = overlayUrl != null && overlayUrl.isNotEmpty;
+          final overlayLayerId = hasOverlayUrl
+              ? OfflineMapService.overlayLayerIdForUrl(overlayUrl)
+              : null;
+
+          final regionOptions = <({String id, String label, String url})>[
+            (
+              id: OfflineMapService.layerIdStandard,
+              label: 'Карта',
+              url: OfflineMapService.standardUrlTemplate,
+            ),
+            (
+              id: OfflineMapService.layerIdSatellite,
+              label: 'Спутник',
+              url: OfflineMapService.satelliteUrlTemplate,
+            ),
+            (
+              id: OfflineMapService.layerIdSeamarks,
+              label: 'Водные знаки',
+              url: OfflineMapService.seamarkUrlTemplate,
+            ),
+            if (hasOverlayUrl && overlayLayerId != null)
+              (
+                id: overlayLayerId,
+                label: 'Доп. слой (URL)',
+                url: overlayUrl,
+              ),
+          ];
+
+          final activeRegionOption = regionOptions.firstWhere(
+            (o) => o.id == selectedRegionLayerId,
+            orElse: () => regionOptions.first,
+          );
+          selectedRegionLayerId = activeRegionOption.id;
+
+          final rawMinZoom = currentZoom.floor().clamp(9, 13);
+          final effectiveMinZoom =
+              rawMinZoom > selectedMaxZoom ? selectedMaxZoom : rawMinZoom;
+          final estimatedTiles = visibleBounds == null
+              ? 0
+              : OfflineMapService.countTilesInBounds(
+                  visibleBounds,
+                  effectiveMinZoom,
+                  selectedMaxZoom,
+                );
+          final exceedsLimit =
+              estimatedTiles > OfflineMapService.maxRegionTilesPerDownload;
+          final anyBusy = isDownloading || isRegionDownloading;
+
           return SafeArea(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
@@ -472,6 +640,229 @@ Future<void> showOfflineCacheSheet({
                     style: Theme.of(ctx).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 8),
+                  if (visibleBounds != null) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.primaryContainer
+                            .withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Скачать видимый участок карты (офлайн)',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Сохраняет выбранный слой для текущего экрана и зумов прямо на телефон.',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: regionOptions.map((opt) {
+                              return ChoiceChip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(opt.label),
+                                selected: selectedRegionLayerId == opt.id,
+                                onSelected: anyBusy
+                                    ? null
+                                    : (_) => setSheetState(
+                                          () => selectedRegionLayerId = opt.id,
+                                        ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [13, 14, 15, 16].map((z) {
+                              return ChoiceChip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text('до Z$z'),
+                                selected: selectedMaxZoom == z,
+                                onSelected: anyBusy
+                                    ? null
+                                    : (_) => setSheetState(
+                                          () => selectedMaxZoom = z,
+                                        ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Область: зум $effectiveMinZoom–$selectedMaxZoom • '
+                            '$estimatedTiles тайлов '
+                            '(~${OfflineMapService.formatFileSize(estimatedTiles * 22 * 1024)})',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: exceedsLimit
+                                  ? Colors.red.shade700
+                                  : null,
+                              fontWeight: exceedsLimit
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                          if (exceedsLimit)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                'Приблизьте карту или выберите меньший зум '
+                                '(лимит ${OfflineMapService.maxRegionTilesPerDownload} тайлов за раз).',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.red.shade700,
+                                ),
+                              ),
+                            ),
+                          const SizedBox(height: 8),
+                          if (isRegionDownloading) ...[
+                            LinearProgressIndicator(
+                              value: regionTotal > 0
+                                  ? (regionProcessed / regionTotal)
+                                      .clamp(0.0, 1.0)
+                                  : null,
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Тайлы: $regionProcessed / $regionTotal '
+                                    '(${OfflineMapService.formatFileSize(regionBytes)})',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => isRegionCancelled = true,
+                                  child: const Text('Отмена'),
+                                ),
+                              ],
+                            ),
+                          ] else
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton.icon(
+                                icon: const Icon(Icons.download_for_offline),
+                                label: Text(
+                                  'Скачать «${activeRegionOption.label}» ($estimatedTiles т.)',
+                                ),
+                                onPressed: (anyBusy ||
+                                        exceedsLimit ||
+                                        estimatedTiles <= 0)
+                                    ? null
+                                    : () async {
+                                        setSheetState(() {
+                                          isRegionDownloading = true;
+                                          isRegionCancelled = false;
+                                          regionProcessed = 0;
+                                          regionTotal = estimatedTiles;
+                                          regionBytes = 0;
+                                          statusMessage = null;
+                                        });
+                                        try {
+                                          final res = await offlineService
+                                              .downloadRegionTiles(
+                                            layerId: activeRegionOption.id,
+                                            urlTemplate: activeRegionOption.url,
+                                            bounds: visibleBounds,
+                                            minZoom: effectiveMinZoom,
+                                            maxZoom: selectedMaxZoom,
+                                            isCancelled: () =>
+                                                isRegionCancelled,
+                                            onProgress: (p, t, b) {
+                                              if (!ctx.mounted) return;
+                                              setSheetState(() {
+                                                regionProcessed = p;
+                                                regionTotal = t;
+                                                regionBytes = b;
+                                              });
+                                            },
+                                          );
+                                          onRegionTilesChanged?.call();
+                                          if (!ctx.mounted) return;
+                                          setSheetState(() {
+                                            reloadTick++;
+                                            statusMessage = res.cancelled
+                                                ? 'Загрузка остановлена (сохранено ${res.downloadedCount} т.).'
+                                                : 'Участок «${activeRegionOption.label}» сохранён: '
+                                                    'новых ${res.downloadedCount}, уже было ${res.skippedExistingCount}, '
+                                                    'ошибок ${res.failedCount} '
+                                                    '(${OfflineMapService.formatFileSize(res.downloadedBytes)}).';
+                                          });
+                                        } catch (e) {
+                                          if (!ctx.mounted) return;
+                                          setSheetState(() {
+                                            statusMessage = 'Ошибка: $e';
+                                          });
+                                        } finally {
+                                          if (ctx.mounted) {
+                                            setSheetState(
+                                              () => isRegionDownloading = false,
+                                            );
+                                          }
+                                        }
+                                      },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  FutureBuilder<List<RegionLayerCacheInfo>>(
+                    key: ValueKey('region-caches-$reloadTick'),
+                    future: offlineService.listRegionCaches(),
+                    builder: (_, snap) {
+                      final caches = snap.data ?? [];
+                      if (caches.isEmpty) return const SizedBox.shrink();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Скачанные участки по слоям:',
+                            style: Theme.of(ctx).textTheme.labelLarge,
+                          ),
+                          const SizedBox(height: 4),
+                          ...caches.map((rc) {
+                            return ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.grid_on, size: 18),
+                              title: Text(
+                                OfflineMapService.layerLabel(rc.layerId),
+                              ),
+                              subtitle: Text(
+                                '${rc.tileCount} тайлов • '
+                                '${OfflineMapService.formatFileSize(rc.sizeBytes)}',
+                              ),
+                              trailing: IconButton(
+                                tooltip: 'Удалить участок',
+                                icon: const Icon(Icons.delete_outline, size: 20),
+                                onPressed: anyBusy
+                                    ? null
+                                    : () async {
+                                        await offlineService
+                                            .deleteRegionCache(rc.layerId);
+                                        onRegionTilesChanged?.call();
+                                        if (!ctx.mounted) return;
+                                        setSheetState(() => reloadTick++);
+                                      },
+                              ),
+                            );
+                          }),
+                          const SizedBox(height: 8),
+                        ],
+                      );
+                    },
+                  ),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
@@ -496,7 +887,7 @@ Future<void> showOfflineCacheSheet({
                         OutlinedButton.icon(
                           icon: const Icon(Icons.delete_outline, size: 18),
                           label: const Text('Очистить авто-кеш'),
-                          onPressed: isDownloading
+                          onPressed: anyBusy
                               ? null
                               : () async {
                                   await offlineService.clearCache();
@@ -528,7 +919,7 @@ Future<void> showOfflineCacheSheet({
                         child: FilledButton.icon(
                           icon: const Icon(Icons.folder_open),
                           label: const Text('С телефона'),
-                          onPressed: isDownloading
+                          onPressed: anyBusy
                               ? null
                               : () async {
                                   try {
@@ -557,7 +948,7 @@ Future<void> showOfflineCacheSheet({
                         child: OutlinedButton.icon(
                           icon: const Icon(Icons.link),
                           label: const Text('По ссылке'),
-                          onPressed: isDownloading
+                          onPressed: anyBusy
                               ? null
                               : () async {
                                   final urlCtrl = TextEditingController();
@@ -749,7 +1140,7 @@ Future<void> showOfflineCacheSheet({
                                             Icons.delete_outline,
                                             size: 20,
                                           ),
-                                          onPressed: isDownloading
+                                          onPressed: anyBusy
                                               ? null
                                               : () async {
                                                   await offlineService
@@ -839,7 +1230,7 @@ Future<void> showOfflineCacheSheet({
                                     )
                                   : null,
                               trailing: FilledButton.tonal(
-                                onPressed: isDownloading
+                                onPressed: anyBusy
                                     ? null
                                     : () => startUrlDownload(
                                           setSheetState,
