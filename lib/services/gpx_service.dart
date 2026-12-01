@@ -35,7 +35,7 @@ class GpxService {
     return clean;
   }
 
-  /// Формирует валидный GPX 1.1 XML для треков лодки и точек клёва.
+  /// Формирует валидный GPX 1.1 XML для треков лодки, точек клёва и объектов инфраструктуры.
   /// При передаче [currentUserId] чужие приватные точки экспортируются
   /// со смещёнными координатами (без раскрытия секретного места автора).
   String buildGpx({
@@ -60,11 +60,19 @@ class GpxService {
 
     for (final spot in spots) {
       final pt = spot.displayPointFor(currentUserId);
-      final title = '${spot.fishSpecies} • ${spot.depthMeters.toStringAsFixed(1)} м';
+      final title = spot.isInfrastructure
+          ? (spot.depthMeters > 0
+              ? '${spot.fishSpecies} • ${spot.depthMeters.toStringAsFixed(1)} м'
+              : spot.fishSpecies)
+          : '${spot.fishSpecies} • ${spot.depthMeters.toStringAsFixed(1)} м';
+
       final descParts = <String>[
-        'Глубина: ${spot.depthMeters.toStringAsFixed(1)} м',
-        if (spot.bottomType.trim().isNotEmpty) 'Дно: ${spot.bottomType.trim()}',
-        'Рыба: ${spot.fishSpecies}',
+        if (spot.isInfrastructure) 'Категория: ${spot.category.label}',
+        if (!spot.isInfrastructure || spot.depthMeters > 0)
+          'Глубина: ${spot.depthMeters.toStringAsFixed(1)} м',
+        if (spot.bottomType.trim().isNotEmpty)
+          '${spot.isInfrastructure ? 'Тип' : 'Дно'}: ${spot.bottomType.trim()}',
+        if (!spot.isInfrastructure) 'Рыба: ${spot.fishSpecies}',
         if (spot.fishWeightKg != null) 'Вес: ${spot.fishWeightKg} кг',
         if (spot.comment.trim().isNotEmpty) spot.comment.trim(),
       ];
@@ -76,8 +84,13 @@ class GpxService {
       buf.writeln('    <time>${spot.createdAt.toUtc().toIso8601String()}</time>');
       buf.writeln('    <name>${_escapeXml(title)}</name>');
       buf.writeln('    <desc>${_escapeXml(descParts.join(' | '))}</desc>');
-      buf.writeln('    <type>${_escapeXml(spot.fishSpecies)}</type>');
+      buf.writeln(
+        '    <type>${_escapeXml(spot.isInfrastructure ? spot.category.label : spot.fishSpecies)}</type>',
+      );
       buf.writeln('    <extensions>');
+      buf.writeln(
+        '      <fishradar:category>${_escapeXml(spot.category.id)}</fishradar:category>',
+      );
       buf.writeln(
         '      <fishradar:depth_m>${spot.depthMeters.toStringAsFixed(2)}</fishradar:depth_m>',
       );
@@ -185,6 +198,7 @@ class GpxService {
       final createdAt =
           _parseDateTime(_extractFirstTag(body, 'time')) ?? metadataTime ?? now;
 
+      final extCategory = _extractFirstTag(body, 'fishradar:category');
       final extDepth = _parseDoubleText(
         _extractFirstTag(body, 'fishradar:depth_m'),
       );
@@ -195,6 +209,12 @@ class GpxService {
       );
       final extComment = _extractFirstTag(body, 'fishradar:comment');
 
+      final category = _inferCategory(
+        extCategory: extCategory,
+        typeTag: typeTag,
+        name: name,
+      );
+
       final depthMeters = extDepth ??
           _extractDepthFromText('$name\n$desc\n$cmt') ??
           0.0;
@@ -202,7 +222,7 @@ class GpxService {
 
       var fishSpecies = (extSpecies != null && extSpecies.isNotEmpty)
           ? extSpecies
-          : (typeTag.isNotEmpty ? typeTag : '');
+          : (typeTag.isNotEmpty && !category.isInfrastructure ? typeTag : '');
       if (fishSpecies.isEmpty && name.isNotEmpty) {
         if (name.contains('•')) {
           fishSpecies = name.split('•').first.trim();
@@ -211,7 +231,8 @@ class GpxService {
         }
       }
       if (fishSpecies.isEmpty) {
-        fishSpecies = 'Точка GPX';
+        fishSpecies =
+            category.isInfrastructure ? category.label : 'Точка GPX';
       }
 
       final bottomType = (extBottom != null && extBottom.isNotEmpty)
@@ -238,6 +259,7 @@ class GpxService {
       spots.add(
         FishingSpot(
           id: 'local-gpx-${now.millisecondsSinceEpoch}-$wptIndex',
+          category: category,
           latitude: lat,
           longitude: lon,
           depthMeters: depthMeters,
@@ -245,7 +267,8 @@ class GpxService {
           fishSpecies: fishSpecies,
           fishWeightKg: weightKg,
           comment: comment,
-          isPrivateCircle: importPrivateByDefault,
+          isPrivateCircle:
+              category.isInfrastructure ? false : importPrivateByDefault,
           isSynced: false,
           createdAt: createdAt,
         ),
@@ -314,6 +337,30 @@ class GpxService {
     }
 
     return GpxParseResult(tracks: tracks, spots: spots);
+  }
+
+  SpotCategory _inferCategory({
+    required String? extCategory,
+    required String typeTag,
+    required String name,
+  }) {
+    if (extCategory != null && extCategory.trim().isNotEmpty) {
+      return SpotCategory.fromId(extCategory);
+    }
+    final probe = '${typeTag.toLowerCase()} ${name.toLowerCase()}';
+    if (probe.contains('слип') || probe.contains('slipway')) {
+      return SpotCategory.slipway;
+    }
+    if (probe.contains('запрет') || probe.contains('forbidden')) {
+      return SpotCategory.forbidden;
+    }
+    if (probe.contains('топляк') ||
+        probe.contains('опасн') ||
+        probe.contains('hazard') ||
+        typeTag.toLowerCase().contains('мель')) {
+      return SpotCategory.hazard;
+    }
+    return SpotCategory.fishingSpot;
   }
 
   /// Открывает системный диалог сохранения GPX-файла.
