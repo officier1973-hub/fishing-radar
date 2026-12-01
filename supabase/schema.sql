@@ -2,6 +2,7 @@ create extension if not exists pgcrypto;
 
 create table if not exists public.fishing_spots (
   id uuid primary key default gen_random_uuid(),
+  category text not null default 'spot',
   latitude double precision not null,
   longitude double precision not null,
   public_latitude double precision,
@@ -18,6 +19,7 @@ create table if not exists public.fishing_spots (
   created_at timestamptz not null default now()
 );
 
+alter table public.fishing_spots add column if not exists category text not null default 'spot';
 alter table public.fishing_spots add column if not exists public_latitude double precision;
 alter table public.fishing_spots add column if not exists public_longitude double precision;
 alter table public.fishing_spots add column if not exists photo_url text;
@@ -251,6 +253,7 @@ create or replace function public.get_spots_nearby(
 )
 returns table (
   id uuid,
+  category text,
   latitude double precision,
   longitude double precision,
   public_latitude double precision,
@@ -274,6 +277,7 @@ set search_path = public
 as $$
   select
     s.id,
+    s.category,
     case
       when s.is_private_circle and (
         auth.uid() is null
