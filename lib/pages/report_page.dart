@@ -22,11 +22,13 @@ class ReportResult {
 class ReportPage extends StatefulWidget {
   final LatLng initialPoint;
   final FishingSpot? existingSpot;
+  final SpotCategory? initialCategory;
 
   const ReportPage({
     super.key,
     required this.initialPoint,
     this.existingSpot,
+    this.initialCategory,
   });
 
   @override
@@ -38,6 +40,7 @@ class _ReportPageState extends State<ReportPage> {
   final _picker = ImagePicker();
   final _diaryService = DiaryService();
 
+  late SpotCategory _category;
   late final TextEditingController _depthController;
   late final TextEditingController _speciesController;
   late final TextEditingController _weightController;
@@ -61,26 +64,111 @@ class _ReportPageState extends State<ReportPage> {
     'Песок / камень',
   ];
 
+  static const _slipwayOptions = [
+    'Бетонный слип',
+    'Щебень / твёрдый берег',
+    'Песчаный спуск',
+    'Дикий берег (грунт)',
+    'Понтон / причал',
+  ];
+
+  static const _hazardOptions = [
+    'Песчаная мель / коса',
+    'Каменистая гряда',
+    'Топляк / коряги',
+    'Затопленные сваи / баржа',
+    'Мелководье с травой',
+  ];
+
+  static const _forbiddenOptions = [
+    'Нерестовый участок',
+    'Зимовальная яма',
+    'Охранная / санитарная зона',
+    'Запрет моторов / навигации',
+    'Водозабор / ГЭС / плотина',
+  ];
+
   bool get _isEditing => widget.existingSpot != null;
+
+  List<String> _optionsFor(SpotCategory cat) {
+    return switch (cat) {
+      SpotCategory.fishingSpot => _bottomOptions,
+      SpotCategory.slipway => _slipwayOptions,
+      SpotCategory.hazard => _hazardOptions,
+      SpotCategory.forbidden => _forbiddenOptions,
+    };
+  }
+
+  String _defaultTitleFor(SpotCategory cat) {
+    return switch (cat) {
+      SpotCategory.fishingSpot => 'Судак',
+      SpotCategory.slipway => 'Слип / спуск лодки',
+      SpotCategory.hazard => 'Мель / топляк',
+      SpotCategory.forbidden => 'Запретная зона',
+    };
+  }
+
+  String _defaultDepthFor(SpotCategory cat) {
+    return switch (cat) {
+      SpotCategory.fishingSpot => '4.5',
+      SpotCategory.hazard => '0.8',
+      SpotCategory.slipway || SpotCategory.forbidden => '',
+    };
+  }
 
   @override
   void initState() {
     super.initState();
     final e = widget.existingSpot;
-    _depthController = TextEditingController(
-      text: e != null ? e.depthMeters.toString() : '4.5',
-    );
+    _category = e?.category ?? widget.initialCategory ?? SpotCategory.fishingSpot;
+
+    final initialDepth = e != null
+        ? (e.category.isInfrastructure && e.depthMeters <= 0
+            ? ''
+            : e.depthMeters.toString())
+        : _defaultDepthFor(_category);
+
+    _depthController = TextEditingController(text: initialDepth);
     _speciesController = TextEditingController(
-      text: e != null ? e.fishSpecies : 'Судак',
+      text: e != null ? e.fishSpecies : _defaultTitleFor(_category),
     );
     _weightController = TextEditingController(
       text: e?.fishWeightKg != null ? e!.fishWeightKg.toString() : '',
     );
     _commentController = TextEditingController(text: e?.comment ?? '');
-    _bottomType = e?.bottomType ?? _bottomOptions.first;
+    _bottomType = e?.bottomType ?? _optionsFor(_category).first;
     _isPrivateCircle = e?.isPrivateCircle ?? false;
     _pickedPhotoPath = e?.localPhotoPath;
     _loadTackles();
+  }
+
+  void _onCategoryChanged(SpotCategory next) {
+    if (next == _category) return;
+    final defaultTitles = {
+      'судак',
+      'слип / спуск лодки',
+      'мель / топляк',
+      'запретная зона',
+      '',
+    };
+    final defaultDepths = {'4.5', '0.8', '', '0', '0.0'};
+
+    setState(() {
+      _category = next;
+      if (defaultTitles.contains(_speciesController.text.trim().toLowerCase())) {
+        _speciesController.text = _defaultTitleFor(next);
+      }
+      if (defaultDepths.contains(_depthController.text.trim().replaceAll(',', '.'))) {
+        _depthController.text = _defaultDepthFor(next);
+      }
+      final opts = _optionsFor(next);
+      if (!opts.contains(_bottomType)) {
+        _bottomType = opts.first;
+      }
+      if (!_isEditing && next.isInfrastructure) {
+        _isPrivateCircle = false;
+      }
+    });
   }
 
   Future<void> _loadTackles() async {
@@ -135,16 +223,25 @@ class _ReportPageState extends State<ReportPage> {
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
 
-    final depth = double.parse(_depthController.text.replaceAll(',', '.'));
+    final rawDepth = _depthController.text.trim().replaceAll(',', '.');
+    final depth = rawDepth.isEmpty ? 0.0 : double.parse(rawDepth);
+
     final weightText = _weightController.text.trim().replaceAll(',', '.');
-    final weight = weightText.isEmpty ? null : double.tryParse(weightText);
+    final weight = _category.isInfrastructure || weightText.isEmpty
+        ? null
+        : double.tryParse(weightText);
+
+    final rawTitle = _speciesController.text.trim();
+    final titleOrSpecies =
+        rawTitle.isEmpty ? _defaultTitleFor(_category) : rawTitle;
 
     final base = widget.existingSpot;
     final spot = base != null
         ? base.copyWith(
+            category: _category,
             depthMeters: depth,
             bottomType: _bottomType,
-            fishSpecies: _speciesController.text.trim(),
+            fishSpecies: titleOrSpecies,
             fishWeightKg: weight,
             clearWeight: weight == null,
             comment: _commentController.text.trim(),
@@ -155,11 +252,12 @@ class _ReportPageState extends State<ReportPage> {
           )
         : FishingSpot(
             id: 'local-${DateTime.now().millisecondsSinceEpoch}',
+            category: _category,
             latitude: widget.initialPoint.latitude,
             longitude: widget.initialPoint.longitude,
             depthMeters: depth,
             bottomType: _bottomType,
-            fishSpecies: _speciesController.text.trim(),
+            fishSpecies: titleOrSpecies,
             fishWeightKg: weight,
             comment: _commentController.text.trim(),
             isPrivateCircle: _isPrivateCircle,
@@ -176,11 +274,30 @@ class _ReportPageState extends State<ReportPage> {
     );
   }
 
+  IconData _categoryIcon(SpotCategory cat) {
+    return switch (cat) {
+      SpotCategory.fishingSpot => Icons.phishing,
+      SpotCategory.slipway => Icons.directions_boat,
+      SpotCategory.hazard => Icons.warning_amber_rounded,
+      SpotCategory.forbidden => Icons.do_not_disturb_on,
+    };
+  }
+
+  Color _categoryColor(SpotCategory cat) {
+    return switch (cat) {
+      SpotCategory.fishingSpot => const Color(0xFF006D77),
+      SpotCategory.slipway => Colors.teal.shade700,
+      SpotCategory.hazard => Colors.deepOrange.shade700,
+      SpotCategory.forbidden => Colors.red.shade700,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
-    final options = _bottomOptions.contains(_bottomType)
-        ? _bottomOptions
-        : [_bottomType, ..._bottomOptions];
+    final baseOptions = _optionsFor(_category);
+    final options = baseOptions.contains(_bottomType)
+        ? baseOptions
+        : [_bottomType, ...baseOptions];
 
     final existingUrl =
         _removeExistingPhoto ? null : widget.existingSpot?.photoUrl;
@@ -189,9 +306,47 @@ class _ReportPageState extends State<ReportPage> {
         _pickedPhotoPath != null &&
         File(_pickedPhotoPath!).existsSync();
 
+    final isInfra = _category.isInfrastructure;
+
+    final depthLabel = switch (_category) {
+      SpotCategory.fishingSpot => 'Глубина (метры)',
+      SpotCategory.hazard => 'Глубина над мелью / препятствием, м (необязательно)',
+      SpotCategory.slipway ||
+      SpotCategory.forbidden =>
+        'Глубина у берега, м (необязательно)',
+    };
+
+    final typeLabel = switch (_category) {
+      SpotCategory.fishingSpot => 'Структура дна / рельеф',
+      SpotCategory.slipway => 'Покрытие и подъезд',
+      SpotCategory.hazard => 'Характер препятствия',
+      SpotCategory.forbidden => 'Причина ограничения',
+    };
+
+    final titleLabel = switch (_category) {
+      SpotCategory.fishingSpot => 'Вид рыбы',
+      SpotCategory.slipway => 'Название / ориентир слипа',
+      SpotCategory.hazard => 'Что за препятствие (кратко)',
+      SpotCategory.forbidden => 'Название / описание зоны',
+    };
+
+    final commentLabel = switch (_category) {
+      SpotCategory.fishingSpot => 'Заметка (приманка, время, погода)',
+      SpotCategory.slipway =>
+        'Подробности (подъезд с прицепом, платный/бесплатный, ориентиры)',
+      SpotCategory.hazard =>
+        'Подробности (размер мели, торчащие коряги, как обойти)',
+      SpotCategory.forbidden =>
+        'Подробности (границы зоны, сроки запрета, аншлаги)',
+    };
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isEditing ? 'Редактировать точку' : 'Новая точка / отчёт'),
+        title: Text(
+          _isEditing
+              ? 'Редактировать отметку'
+              : (isInfra ? _category.label : 'Новая точка / отчёт'),
+        ),
       ),
       body: Form(
         key: _formKey,
@@ -208,31 +363,85 @@ class _ReportPageState extends State<ReportPage> {
                 ),
               ),
             ),
+            const SizedBox(height: 12),
+            Text(
+              'Категория отметки',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: SpotCategory.values.map((cat) {
+                final selected = _category == cat;
+                final color = _categoryColor(cat);
+                return ChoiceChip(
+                  avatar: Icon(
+                    _categoryIcon(cat),
+                    size: 18,
+                    color: selected ? Colors.white : color,
+                  ),
+                  label: Text(cat.shortLabel),
+                  selected: selected,
+                  selectedColor: color,
+                  labelStyle: TextStyle(
+                    color: selected ? Colors.white : null,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                  ),
+                  onSelected: (_) => _onCategoryChanged(cat),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _speciesController,
+              decoration: InputDecoration(
+                labelText: titleLabel,
+                border: const OutlineInputBorder(),
+                prefixIcon: Icon(_categoryIcon(_category)),
+              ),
+              validator: (v) {
+                if (!isInfra && (v == null || v.trim().isEmpty)) {
+                  return 'Укажите рыбу';
+                }
+                return null;
+              },
+            ),
             const SizedBox(height: 16),
             TextFormField(
               controller: _depthController,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'Глубина (метры)',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.water),
+              decoration: InputDecoration(
+                labelText: depthLabel,
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.water),
               ),
               validator: (v) {
-                final val = double.tryParse((v ?? '').replaceAll(',', '.'));
-                if (val == null || val <= 0 || val > 200) {
-                  return 'Укажите реальную глубину (0.1 – 200 м)';
+                final raw = (v ?? '').trim().replaceAll(',', '.');
+                if (raw.isEmpty) {
+                  return isInfra ? null : 'Укажите реальную глубину (0.1 – 200 м)';
+                }
+                final val = double.tryParse(raw);
+                if (val == null ||
+                    (!isInfra && val <= 0) ||
+                    (isInfra && val < 0) ||
+                    val > 200) {
+                  return isInfra
+                      ? 'Укажите корректную глубину (0 – 200 м)'
+                      : 'Укажите реальную глубину (0.1 – 200 м)';
                 }
                 return null;
               },
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
+              key: ValueKey('bottom-${_category.id}'),
               initialValue: _bottomType,
-              decoration: const InputDecoration(
-                labelText: 'Структура дна / рельеф',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.layers),
+              decoration: InputDecoration(
+                labelText: typeLabel,
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.layers),
               ),
               items: options
                   .map((t) => DropdownMenuItem(value: t, child: Text(t)))
@@ -241,61 +450,54 @@ class _ReportPageState extends State<ReportPage> {
                 if (v != null) setState(() => _bottomType = v);
               },
             ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _speciesController,
-              decoration: const InputDecoration(
-                labelText: 'Вид рыбы',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.set_meal),
+            if (!isInfra) ...[
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _weightController,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Вес трофея, кг (необязательно)',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.scale),
+                ),
               ),
-              validator: (v) =>
-                  (v == null || v.trim().isEmpty) ? 'Укажите рыбу' : null,
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _weightController,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'Вес трофея, кг (необязательно)',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.scale),
-              ),
-            ),
-            if (_tackles.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Text(
-                'Подставить снасть из дневника',
-                style: Theme.of(context).textTheme.labelLarge,
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: _tackles
-                    .map(
-                      (t) => ActionChip(
-                        avatar: const Icon(Icons.phishing, size: 16),
-                        label: Text(t.name),
-                        onPressed: () => _applyTackleTemplate(t),
-                      ),
-                    )
-                    .toList(),
-              ),
+              if (_tackles.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'Подставить снасть из дневника',
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: _tackles
+                      .map(
+                        (t) => ActionChip(
+                          avatar: const Icon(Icons.phishing, size: 16),
+                          label: Text(t.name),
+                          onPressed: () => _applyTackleTemplate(t),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ],
             ],
             const SizedBox(height: 16),
             TextFormField(
               controller: _commentController,
               maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Заметка (приманка, время, погода)',
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                labelText: commentLabel,
+                border: const OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 16),
             Text(
-              'Фото улова или приманки',
+              isInfra
+                  ? 'Фото места (подъезд, ориентир, знак)'
+                  : 'Фото улова или приманки',
               style: Theme.of(context).textTheme.labelLarge,
             ),
             const SizedBox(height: 8),
@@ -376,8 +578,10 @@ class _ReportPageState extends State<ReportPage> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Круг доверия (скрыть точную точку)'),
-              subtitle: const Text(
-                'Другим рыбакам покажется смещённая зона радиусом 250 м; точные координаты видите только вы',
+              subtitle: Text(
+                isInfra
+                    ? 'Для слипов, мелей и запретных зон лучше оставлять точку открытой для всех'
+                    : 'Другим рыбакам покажется смещённая зона радиусом 250 м; точные координаты видите только вы',
               ),
               value: _isPrivateCircle,
               onChanged: (v) => setState(() => _isPrivateCircle = v),
@@ -387,7 +591,7 @@ class _ReportPageState extends State<ReportPage> {
               onPressed: _submit,
               icon: const Icon(Icons.save),
               label: Text(
-                _isEditing ? 'Сохранить изменения' : 'Сохранить точку на карту',
+                _isEditing ? 'Сохранить изменения' : 'Сохранить на карту',
               ),
             ),
           ],
