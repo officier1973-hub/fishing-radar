@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fishing_radar/models/boat_track.dart';
 import 'package:fishing_radar/models/chat_message.dart';
 import 'package:fishing_radar/models/fishing_spot.dart';
+import 'package:fishing_radar/pages/features_tour_page.dart';
 import 'package:fishing_radar/services/api_service.dart';
 import 'package:fishing_radar/services/gpx_service.dart';
 import 'package:fishing_radar/services/offline_map_service.dart';
@@ -13,7 +14,7 @@ import 'package:fishing_radar/services/waterway_service.dart';
 import 'package:fishing_radar/services/weather_service.dart';
 
 void main() {
-  group('FishingSpot и Круг доверия', () {
+  group('FishingSpot, категории инфраструктуры и Круг доверия', () {
     final baseSpot = FishingSpot(
       id: 'spot-1',
       latitude: 53.2100,
@@ -56,10 +57,35 @@ void main() {
       );
     });
 
+    test('SpotCategory корректно парсится и сериализуется', () {
+      expect(SpotCategory.fromId(null), SpotCategory.fishingSpot);
+      expect(SpotCategory.fromId('unknown'), SpotCategory.fishingSpot);
+      expect(SpotCategory.fromId('slipway'), SpotCategory.slipway);
+      expect(SpotCategory.fromId('hazard'), SpotCategory.hazard);
+      expect(SpotCategory.fromId('forbidden'), SpotCategory.forbidden);
+
+      expect(SpotCategory.fishingSpot.isInfrastructure, isFalse);
+      expect(SpotCategory.slipway.isInfrastructure, isTrue);
+      expect(SpotCategory.hazard.isInfrastructure, isTrue);
+      expect(SpotCategory.forbidden.isInfrastructure, isTrue);
+
+      final hazardSpot = baseSpot.copyWith(
+        category: SpotCategory.hazard,
+        depthMeters: 0.7,
+        fishSpecies: 'Топляк у входа',
+        isPrivateCircle: false,
+      );
+      final restored = FishingSpot.fromJson(hazardSpot.toJson());
+      expect(restored.category, SpotCategory.hazard);
+      expect(restored.depthMeters, 0.7);
+      expect(restored.fishSpecies, 'Топляк у входа');
+    });
+
     test('сериализация toJson / fromJson сохраняет все поля', () {
       final friendSpot = baseSpot.copyWith(isTrustedFriend: true);
       final restored = FishingSpot.fromJson(friendSpot.toJson());
       expect(restored.id, 'spot-1');
+      expect(restored.category, SpotCategory.fishingSpot);
       expect(restored.isPrivateCircle, isTrue);
       expect(restored.isTrustedFriend, isTrue);
       expect(restored.depthMeters, 6.5);
@@ -189,6 +215,18 @@ void main() {
         userId: 'me',
         createdAt: DateTime.utc(2026, 11, 28, 7, 30),
       );
+      final slipway = FishingSpot(
+        id: 's-slip',
+        category: SpotCategory.slipway,
+        latitude: 53.2150,
+        longitude: 50.1650,
+        depthMeters: 0.0,
+        bottomType: 'Бетонный слип',
+        fishSpecies: 'Слип у лодочной',
+        comment: 'Удобный спуск с прицепом',
+        userId: 'me',
+        createdAt: DateTime.utc(2026, 12, 1, 9, 0),
+      );
       final track = BoatTrack(
         id: 't-1',
         name: 'Свал <утро>',
@@ -204,13 +242,14 @@ void main() {
 
       final xml = gpxService.buildGpx(
         tracks: [track],
-        spots: [spot],
+        spots: [spot, slipway],
         currentUserId: 'me',
       );
       final parsed = gpxService.parseGpx(xml);
 
-      expect(parsed.spots.length, 1);
-      final pSpot = parsed.spots.first;
+      expect(parsed.spots.length, 2);
+      final pSpot = parsed.spots[0];
+      expect(pSpot.category, SpotCategory.fishingSpot);
       expect(pSpot.latitude, closeTo(53.2100, 0.00001));
       expect(pSpot.longitude, closeTo(50.1600, 0.00001));
       expect(pSpot.depthMeters, closeTo(7.5, 0.01));
@@ -218,6 +257,12 @@ void main() {
       expect(pSpot.fishSpecies, 'Судак');
       expect(pSpot.fishWeightKg, closeTo(3.1, 0.01));
       expect(pSpot.comment, 'Джиг <18 г> "поролон"');
+
+      final pSlip = parsed.spots[1];
+      expect(pSlip.category, SpotCategory.slipway);
+      expect(pSlip.fishSpecies, 'Слип у лодочной');
+      expect(pSlip.bottomType, 'Бетонный слип');
+      expect(pSlip.isPrivateCircle, isFalse);
 
       expect(parsed.tracks.length, 1);
       final pTrack = parsed.tracks.first;
@@ -295,10 +340,22 @@ void main() {
       expect(DepthFilter.deep.matches(7.5), isTrue);
     });
 
-    test('MapLayerSettings ограничивает overlayOpacity в 0.1..1.0 и управляет URL-слоем', () {
+    test('MapLayerSettings ограничивает overlayOpacity в 0.1..1.0 и фильтрует категории', () {
       const defaults = MapLayerSettings();
       expect(defaults.overlayOpacity, closeTo(0.70, 0.001));
       expect(defaults.hasAnyOverlay, isFalse);
+      expect(defaults.hasCategoryFilter, isFalse);
+      expect(defaults.visibleCategories.length, SpotCategory.values.length);
+
+      final onlyInfra = defaults.copyWith(
+        visibleCategories: {SpotCategory.slipway, SpotCategory.hazard},
+      );
+      expect(onlyInfra.hasCategoryFilter, isTrue);
+      expect(onlyInfra.visibleCategories.contains(SpotCategory.slipway), isTrue);
+      expect(
+        onlyInfra.visibleCategories.contains(SpotCategory.fishingSpot),
+        isFalse,
+      );
 
       final tooLow = defaults.copyWith(overlayOpacity: 0.0);
       expect(tooLow.overlayOpacity, closeTo(0.10, 0.001));
@@ -316,7 +373,7 @@ void main() {
       expect(cleared.hasAnyOverlay, isFalse);
     });
 
-    test('TrackService сохраняет настройки и каталог пользовательских URL-слоёв', () async {
+    test('TrackService сохраняет настройки, категории и каталог URL-слоёв', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       SharedPreferences.setMockInitialValues({});
       final trackService = TrackService();
@@ -325,6 +382,7 @@ void main() {
         baseMap: BaseMapType.hybrid,
         showSeamarks: true,
         depthFilter: DepthFilter.mid,
+        visibleCategories: {SpotCategory.fishingSpot, SpotCategory.slipway},
         overlayMbtilesPath: '/data/volga_depth.mbtiles',
         overlayTileUrl: 'https://tiles.example.com/genshtab/{z}/{x}/{-y}.png',
         overlayOpacity: 0.55,
@@ -336,6 +394,10 @@ void main() {
       expect(restored.baseMap, BaseMapType.hybrid);
       expect(restored.showSeamarks, isTrue);
       expect(restored.depthFilter, DepthFilter.mid);
+      expect(restored.visibleCategories, {
+        SpotCategory.fishingSpot,
+        SpotCategory.slipway,
+      });
       expect(restored.overlayMbtilesPath, '/data/volga_depth.mbtiles');
       expect(
         restored.overlayTileUrl,
@@ -441,6 +503,28 @@ void main() {
       expect(a1, a2);
       expect(a1, isNot(b));
       expect(a1.startsWith('overlay_'), isTrue);
+    });
+  });
+
+  group('FeaturesTourPage и настройка показа при старте', () {
+    test('слайды обзора заполнены и настройка показа при запуске сохраняется', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      expect(FeaturesTourPage.slides.length, greaterThanOrEqualTo(4));
+      expect(
+        FeaturesTourPage.slides.every((s) => s.bullets.isNotEmpty),
+        isTrue,
+      );
+
+      expect(await FeatureTourService.shouldShowOnStartup(), isTrue);
+
+      await FeatureTourService.setStartupDisabled(true);
+      expect(await FeatureTourService.isStartupDisabled(), isTrue);
+      expect(await FeatureTourService.shouldShowOnStartup(), isFalse);
+
+      await FeatureTourService.setStartupDisabled(false);
+      expect(await FeatureTourService.shouldShowOnStartup(), isTrue);
     });
   });
 }
