@@ -116,12 +116,31 @@ Future<SavedOverlaySource?> _promptAddOverlaySource(
   return result;
 }
 
+IconData _spotCategoryIcon(SpotCategory cat) {
+  return switch (cat) {
+    SpotCategory.fishingSpot => Icons.phishing,
+    SpotCategory.slipway => Icons.directions_boat,
+    SpotCategory.hazard => Icons.warning_amber_rounded,
+    SpotCategory.forbidden => Icons.do_not_disturb_on,
+  };
+}
+
+Color _spotCategoryColor(SpotCategory cat) {
+  return switch (cat) {
+    SpotCategory.fishingSpot => const Color(0xFF006D77),
+    SpotCategory.slipway => Colors.teal.shade700,
+    SpotCategory.hazard => Colors.deepOrange.shade700,
+    SpotCategory.forbidden => Colors.red.shade700,
+  };
+}
+
 Future<void> showLayersSheet({
   required BuildContext context,
   required MapLayerSettings current,
   required ValueChanged<MapLayerSettings> onChanged,
   TrackService? trackService,
   VoidCallback? onOpenGpx,
+  VoidCallback? onOpenFeaturesTour,
 }) {
   const popularFish = ['', 'Судак', 'Щука', 'Окунь', 'Лещ', 'Карп'];
   final ts = trackService ?? TrackService();
@@ -405,6 +424,47 @@ Future<void> showLayersSheet({
                   ),
                   const Divider(),
                   Text(
+                    'Категории отметок на карте',
+                    style: Theme.of(ctx).textTheme.labelLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: SpotCategory.values.map((cat) {
+                      final selected = local.visibleCategories.contains(cat);
+                      final color = _spotCategoryColor(cat);
+                      return FilterChip(
+                        avatar: Icon(
+                          _spotCategoryIcon(cat),
+                          size: 16,
+                          color: selected ? Colors.white : color,
+                        ),
+                        label: Text(cat.shortLabel),
+                        selected: selected,
+                        selectedColor: color,
+                        checkmarkColor: Colors.white,
+                        labelStyle: TextStyle(
+                          color: selected ? Colors.white : null,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.normal,
+                        ),
+                        onSelected: (v) {
+                          final next = Set<SpotCategory>.from(
+                            local.visibleCategories,
+                          );
+                          if (v) {
+                            next.add(cat);
+                          } else {
+                            next.remove(cat);
+                          }
+                          update(local.copyWith(visibleCategories: next));
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
                     'Кольца расстояний',
                     style: Theme.of(ctx).textTheme.labelLarge,
                   ),
@@ -423,7 +483,7 @@ Future<void> showLayersSheet({
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    'Фильтр по глубине',
+                    'Фильтр по глубине (для точек клёва)',
                     style: Theme.of(ctx).textTheme.labelLarge,
                   ),
                   const SizedBox(height: 8),
@@ -441,7 +501,7 @@ Future<void> showLayersSheet({
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    'Фильтр по рыбе',
+                    'Фильтр по рыбе (для точек клёва)',
                     style: Theme.of(ctx).textTheme.labelLarge,
                   ),
                   const SizedBox(height: 8),
@@ -459,15 +519,17 @@ Future<void> showLayersSheet({
                       );
                     }).toList(),
                   ),
-                  if (onOpenGpx != null) ...[
+                  if (onOpenGpx != null || onOpenFeaturesTour != null) ...[
                     const SizedBox(height: 12),
                     const Divider(),
+                  ],
+                  if (onOpenGpx != null)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.import_export),
                       title: const Text('Экспорт и импорт GPX'),
                       subtitle: const Text(
-                        'Выгрузка и загрузка треков и точек клёва в .gpx',
+                        'Выгрузка и загрузка треков и отметок в .gpx',
                       ),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () {
@@ -475,7 +537,20 @@ Future<void> showLayersSheet({
                         onOpenGpx();
                       },
                     ),
-                  ],
+                  if (onOpenFeaturesTour != null)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.help_outline),
+                      title: const Text('Возможности приложения'),
+                      subtitle: const Text(
+                        'Обзор всех функций и настройка показа при старте',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        onOpenFeaturesTour();
+                      },
+                    ),
                 ],
               ),
             ),
@@ -1581,7 +1656,7 @@ Future<void> showGpxExchangeSheet({
                                   contentPadding: EdgeInsets.zero,
                                   title: const Text('Круг доверия (250 м)'),
                                   subtitle: const Text(
-                                    'Скрыть точные координаты от посторонних',
+                                    'Скрыть точные координаты точек клёва от посторонних',
                                   ),
                                   value: protectSpots,
                                   onChanged: (v) => setDialogState(
@@ -1624,7 +1699,12 @@ Future<void> showGpxExchangeSheet({
 
               if (importSpots && parsed.spots.isNotEmpty) {
                 final preparedSpots = parsed.spots
-                    .map((s) => s.copyWith(isPrivateCircle: protectSpots))
+                    .map(
+                      (s) => s.copyWith(
+                        isPrivateCircle:
+                            s.category.isInfrastructure ? false : protectSpots,
+                      ),
+                    )
                     .toList();
                 addedSpots = await apiService.importSpotsBatch(preparedSpots);
                 await onSpotsChanged();
