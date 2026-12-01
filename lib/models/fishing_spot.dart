@@ -1,7 +1,31 @@
 import 'package:latlong2/latlong.dart';
 
+enum SpotCategory {
+  fishingSpot('spot', 'Клёв', 'Точка клёва'),
+  slipway('slipway', 'Слип', 'Слип / спуск лодки'),
+  hazard('hazard', 'Мель', 'Опасная мель / топляк'),
+  forbidden('forbidden', 'Запрет', 'Запретная зона');
+
+  final String id;
+  final String shortLabel;
+  final String label;
+
+  const SpotCategory(this.id, this.shortLabel, this.label);
+
+  bool get isInfrastructure => this != SpotCategory.fishingSpot;
+
+  static SpotCategory fromId(String? raw) {
+    final clean = raw?.trim().toLowerCase();
+    for (final c in SpotCategory.values) {
+      if (c.id == clean) return c;
+    }
+    return SpotCategory.fishingSpot;
+  }
+}
+
 class FishingSpot {
   final String id;
+  final SpotCategory category;
   final double latitude;
   final double longitude;
   final double? publicLatitude;
@@ -22,6 +46,7 @@ class FishingSpot {
 
   const FishingSpot({
     required this.id,
+    this.category = SpotCategory.fishingSpot,
     required this.latitude,
     required this.longitude,
     this.publicLatitude,
@@ -60,6 +85,7 @@ class FishingSpot {
 
   FishingSpot copyWith({
     String? id,
+    SpotCategory? category,
     double? latitude,
     double? longitude,
     double? publicLatitude,
@@ -83,6 +109,7 @@ class FishingSpot {
   }) {
     return FishingSpot(
       id: id ?? this.id,
+      category: category ?? this.category,
       latitude: latitude ?? this.latitude,
       longitude: longitude ?? this.longitude,
       publicLatitude: publicLatitude ?? this.publicLatitude,
@@ -108,6 +135,7 @@ class FishingSpot {
   factory FishingSpot.fromJson(Map<String, dynamic> json) {
     return FishingSpot(
       id: (json['id'] ?? '').toString(),
+      category: SpotCategory.fromId(json['category']?.toString()),
       latitude: (json['latitude'] as num).toDouble(),
       longitude: (json['longitude'] as num).toDouble(),
       publicLatitude: (json['public_latitude'] as num?)?.toDouble(),
@@ -132,6 +160,7 @@ class FishingSpot {
   Map<String, dynamic> toJson() {
     return {
       'id': id,
+      'category': category.id,
       'latitude': latitude,
       'longitude': longitude,
       'public_latitude': publicLatitude,
