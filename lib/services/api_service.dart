@@ -496,10 +496,11 @@ class ApiService {
       final duplicate = [...existingReal, ...added].any((e) {
         final sameLat = (e.latitude - raw.latitude).abs() < 0.00005;
         final sameLon = (e.longitude - raw.longitude).abs() < 0.00005;
+        final sameCategory = e.category == raw.category;
         final sameFish =
             e.fishSpecies.trim().toLowerCase() ==
             raw.fishSpecies.trim().toLowerCase();
-        return sameLat && sameLon && sameFish;
+        return sameLat && sameLon && sameCategory && sameFish;
       });
       if (duplicate) continue;
 
@@ -577,6 +578,7 @@ class ApiService {
         final row = await Supabase.instance.client
             .from('fishing_spots')
             .update({
+              'category': updated.category.id,
               'depth_meters': updated.depthMeters,
               'bottom_type': updated.bottomType,
               'fish_species': updated.fishSpecies,
@@ -703,6 +705,7 @@ class ApiService {
 
   Future<FishingSpot> _insertIntoSupabase(FishingSpot spot) async {
     final payload = <String, dynamic>{
+      'category': spot.category.id,
       'latitude': spot.latitude,
       'longitude': spot.longitude,
       'public_latitude': spot.publicLatitude,
