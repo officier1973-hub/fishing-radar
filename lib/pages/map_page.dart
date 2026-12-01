@@ -20,6 +20,7 @@ import '../widgets/weather_sheet.dart';
 import 'auth_page.dart';
 import 'chat_page.dart';
 import 'diary_page.dart';
+import 'features_tour_page.dart';
 import 'report_page.dart';
 
 class MapPage extends StatefulWidget {
@@ -270,6 +271,14 @@ class _MapPageState extends State<MapPage> {
     );
   }
 
+  void _openFeaturesTour() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => const FeaturesTourPage(isStartupFlow: false),
+      ),
+    );
+  }
+
   String _shortWaterwayError(Object error) {
     if (error is WaterwayLoadException) {
       return 'знаки включены • шлюзы/слипы недоступны (${error.summary})';
@@ -476,6 +485,24 @@ class _MapPageState extends State<MapPage> {
       WaterwayMarkKind.dam => Colors.deepOrange.shade700,
       WaterwayMarkKind.slipway => Colors.teal.shade700,
       _ => Colors.blueGrey.shade700,
+    };
+  }
+
+  IconData _spotCategoryIcon(SpotCategory cat) {
+    return switch (cat) {
+      SpotCategory.fishingSpot => Icons.phishing,
+      SpotCategory.slipway => Icons.directions_boat,
+      SpotCategory.hazard => Icons.warning_amber_rounded,
+      SpotCategory.forbidden => Icons.do_not_disturb_on,
+    };
+  }
+
+  Color _spotCategoryColor(SpotCategory cat) {
+    return switch (cat) {
+      SpotCategory.fishingSpot => const Color(0xFF006D77),
+      SpotCategory.slipway => Colors.teal.shade700,
+      SpotCategory.hazard => Colors.deepOrange.shade700,
+      SpotCategory.forbidden => Colors.red.shade700,
     };
   }
 
@@ -724,6 +751,20 @@ class _MapPageState extends State<MapPage> {
               },
             ),
             ListTile(
+              leading: Icon(
+                Icons.directions_boat,
+                color: Colors.teal.shade700,
+              ),
+              title: const Text('Отметить слип / мель / запретную зону'),
+              subtitle: const Text(
+                'Спуск лодки, опасное мелководье, топляк или участок запрета',
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _openCreateSpot(point, initialCategory: SpotCategory.slipway);
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.navigation),
               title: const Text('Проложить курс сюда'),
               subtitle: const Text('Показать расстояние, азимут и линию курса'),
@@ -747,9 +788,17 @@ class _MapPageState extends State<MapPage> {
     );
   }
 
-  Future<void> _openCreateSpot(LatLng point) async {
+  Future<void> _openCreateSpot(
+    LatLng point, {
+    SpotCategory? initialCategory,
+  }) async {
     final result = await Navigator.of(context).push<ReportResult>(
-      MaterialPageRoute(builder: (_) => ReportPage(initialPoint: point)),
+      MaterialPageRoute(
+        builder: (_) => ReportPage(
+          initialPoint: point,
+          initialCategory: initialCategory,
+        ),
+      ),
     );
     if (result == null) return;
 
@@ -767,9 +816,9 @@ class _MapPageState extends State<MapPage> {
       SnackBar(
         content: Text(
           saved.isSynced
-              ? 'Точка сохранена и отправлена в облако'
+              ? 'Отметка сохранена и отправлена в облако'
               : (ApiService.lastErrorNotifier.value ??
-                  'Точка сохранена на телефон'),
+                  'Отметка сохранена на телефон'),
         ),
       ),
     );
@@ -797,16 +846,19 @@ class _MapPageState extends State<MapPage> {
       if (idx != -1) _spots[idx] = updated;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Точка обновлена')),
+      const SnackBar(content: Text('Отметка обновлена')),
     );
   }
 
   Future<void> _confirmDeleteSpot(FishingSpot spot) async {
+    final desc = spot.depthMeters > 0
+        ? '${spot.fishSpecies} • ${spot.depthMeters} м'
+        : '${spot.category.label} • ${spot.fishSpecies}';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Удалить точку?'),
-        content: Text('${spot.fishSpecies} • ${spot.depthMeters} м'),
+        title: const Text('Удалить отметку?'),
+        content: Text(desc),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -825,7 +877,7 @@ class _MapPageState extends State<MapPage> {
     if (!mounted) return;
     setState(() => _spots.removeWhere((s) => s.id == spot.id));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Точка удалена')),
+      const SnackBar(content: Text('Отметка удалена')),
     );
   }
 
@@ -868,6 +920,21 @@ class _MapPageState extends State<MapPage> {
     final hasLocalPhoto =
         spot.localPhotoPath != null && File(spot.localPhotoPath!).existsSync();
     final hasRemotePhoto = spot.photoUrl != null && spot.photoUrl!.isNotEmpty;
+    final isInfra = spot.category.isInfrastructure;
+    final catColor = _spotCategoryColor(spot.category);
+
+    final typePrefix = switch (spot.category) {
+      SpotCategory.fishingSpot => 'Рельеф дна',
+      SpotCategory.slipway => 'Покрытие и подъезд',
+      SpotCategory.hazard => 'Препятствие',
+      SpotCategory.forbidden => 'Тип ограничения',
+    };
+
+    final titleText = isInfra
+        ? (spot.depthMeters > 0
+            ? '${spot.fishSpecies} • ${spot.depthMeters} м'
+            : spot.fishSpecies)
+        : '${spot.fishSpecies} • глубина ${spot.depthMeters} м';
 
     showModalBottomSheet<void>(
       context: context,
@@ -880,13 +947,39 @@ class _MapPageState extends State<MapPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (isInfra)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: catColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(
+                      spot.category.label,
+                      style: TextStyle(
+                        color: catColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
               Row(
                 children: [
-                  const Icon(Icons.phishing, size: 28),
+                  Icon(
+                    _spotCategoryIcon(spot.category),
+                    size: 28,
+                    color: catColor,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '${spot.fishSpecies} • глубина ${spot.depthMeters} м',
+                      titleText,
                       style: Theme.of(ctx).textTheme.titleLarge,
                     ),
                   ),
@@ -930,12 +1023,12 @@ class _MapPageState extends State<MapPage> {
                 ),
                 const SizedBox(height: 10),
               ],
-              Text('Рельеф дна: ${spot.bottomType}'),
-              if (spot.fishWeightKg != null)
+              Text('$typePrefix: ${spot.bottomType}'),
+              if (!isInfra && spot.fishWeightKg != null)
                 Text('Вес улова: ${spot.fishWeightKg} кг'),
               Text('Расстояние: ${formatDistance(distMeters)}'),
               if (spot.authorName != null && spot.authorName!.isNotEmpty)
-                Text('Рыбак: ${spot.authorName}'),
+                Text('${isInfra ? 'Отметил' : 'Рыбак'}: ${spot.authorName}'),
               Text('Дата: $dateStr'),
               if (!spot.isSynced)
                 const Padding(
@@ -976,7 +1069,9 @@ class _MapPageState extends State<MapPage> {
                     Navigator.of(ctx).pop();
                     _setNavTarget(
                       spotPoint,
-                      '${spot.fishSpecies} (${spot.depthMeters} м)',
+                      isInfra
+                          ? spot.fishSpecies
+                          : '${spot.fishSpecies} (${spot.depthMeters} м)',
                     );
                   },
                 ),
@@ -991,7 +1086,9 @@ class _MapPageState extends State<MapPage> {
                     Navigator.of(ctx).pop();
                     _openWeatherSheet(
                       spotPoint,
-                      title: '${spot.fishSpecies} • ${spot.depthMeters} м',
+                      title: isInfra
+                          ? spot.fishSpecies
+                          : '${spot.fishSpecies} • ${spot.depthMeters} м',
                     );
                   },
                 ),
@@ -1038,6 +1135,94 @@ class _MapPageState extends State<MapPage> {
     return Colors.purple.shade800;
   }
 
+  Widget _buildSpotMarker(FishingSpot spot) {
+    if (spot.category.isInfrastructure) {
+      final color = _spotCategoryColor(spot.category);
+      final icon = _spotCategoryIcon(spot.category);
+      final label = switch (spot.category) {
+        SpotCategory.slipway => 'Слип',
+        SpotCategory.hazard =>
+          spot.depthMeters > 0 ? 'Мель ${spot.depthMeters.toStringAsFixed(1)}м' : 'Мель',
+        SpotCategory.forbidden => 'Запрет',
+        SpotCategory.fishingSpot => '',
+      };
+
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(10),
+              boxShadow: const [
+                BoxShadow(
+                  color: Colors.black26,
+                  blurRadius: 3,
+                  offset: Offset(0, 1),
+                ),
+              ],
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 10.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(height: 1),
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              shape: BoxShape.circle,
+              border: Border.all(color: color, width: 1.8),
+            ),
+            child: Icon(icon, color: color, size: 15),
+          ),
+        ],
+      );
+    }
+
+    final color = _depthColor(spot.depthMeters);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 6,
+            vertical: 2,
+          ),
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            '${spot.depthMeters.toStringAsFixed(1)}м',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        Icon(
+          spot.isPrivateCircle
+              ? (spot.isTrustedFriend ? Icons.verified_user : Icons.shield)
+              : Icons.location_on,
+          color: spot.isPrivateCircle
+              ? (spot.isTrustedFriend ? Colors.teal : Colors.orange)
+              : color,
+          size: 22,
+        ),
+      ],
+    );
+  }
+
   String _compassDirection(double bearingDeg) {
     const dirs = ['С', 'СВ', 'В', 'ЮВ', 'Ю', 'ЮЗ', 'З', 'СЗ'];
     final idx = (((bearingDeg % 360) + 360) % 360 / 45).round() % 8;
@@ -1063,11 +1248,14 @@ class _MapPageState extends State<MapPage> {
     final ringCenter = _myPosition ?? _currentCenter;
 
     final filteredSpots = _spots.where((s) {
+      if (!_settings.visibleCategories.contains(s.category)) return false;
       if (_settings.onlyMySpots && !s.isOwnedBy(myId)) return false;
-      if (!_settings.depthFilter.matches(s.depthMeters)) return false;
-      if (_settings.fishFilter.isNotEmpty) {
-        final q = _settings.fishFilter.toLowerCase();
-        if (!s.fishSpecies.toLowerCase().contains(q)) return false;
+      if (!s.category.isInfrastructure) {
+        if (!_settings.depthFilter.matches(s.depthMeters)) return false;
+        if (_settings.fishFilter.isNotEmpty) {
+          final q = _settings.fishFilter.toLowerCase();
+          if (!s.fishSpecies.toLowerCase().contains(q)) return false;
+        }
       }
       return true;
     }).toList();
@@ -1102,9 +1290,19 @@ class _MapPageState extends State<MapPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('FishRadar'),
+        leading: IconButton(
+          tooltip: 'Возможности приложения',
+          icon: const Icon(Icons.help_outline),
+          onPressed: _openFeaturesTour,
+        ),
+        titleSpacing: 0,
+        title: const Text(
+          'FishRadar',
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
+            visualDensity: VisualDensity.compact,
             tooltip: 'Чат водоёмов',
             icon: const Icon(Icons.forum_outlined),
             onPressed: () {
@@ -1114,6 +1312,7 @@ class _MapPageState extends State<MapPage> {
             },
           ),
           IconButton(
+            visualDensity: VisualDensity.compact,
             tooltip: 'Сохранённые треки и GPX',
             icon: Icon(
               Icons.timeline,
@@ -1131,6 +1330,7 @@ class _MapPageState extends State<MapPage> {
             ),
           ),
           IconButton(
+            visualDensity: VisualDensity.compact,
             tooltip: 'Офлайн-карты',
             icon: Icon(
               _activeMbtilesProvider != null || _overlayMbtilesProvider != null
@@ -1150,12 +1350,14 @@ class _MapPageState extends State<MapPage> {
             ),
           ),
           IconButton(
+            visualDensity: VisualDensity.compact,
             tooltip: 'Слои, фильтры и GPX',
             icon: Badge(
               isLabelVisible: _settings.showSeamarks ||
                   _settings.onlyMySpots ||
                   _settings.fishFilter.isNotEmpty ||
                   _settings.depthFilter != DepthFilter.all ||
+                  _settings.hasCategoryFilter ||
                   _settings.hasAnyOverlay,
               child: const Icon(Icons.layers),
             ),
@@ -1165,9 +1367,11 @@ class _MapPageState extends State<MapPage> {
               trackService: _trackService,
               onChanged: _updateSettings,
               onOpenGpx: _openGpxExchangeSheet,
+              onOpenFeaturesTour: _openFeaturesTour,
             ),
           ),
           IconButton(
+            visualDensity: VisualDensity.compact,
             tooltip: 'Профиль и синхронизация',
             icon: Badge(
               isLabelVisible: _pendingSyncCount > 0,
@@ -1359,6 +1563,20 @@ class _MapPageState extends State<MapPage> {
                   }).toList(),
                 ),
               CircleLayer<Object>(
+                circles: filteredSpots
+                    .where((s) => s.category == SpotCategory.forbidden)
+                    .map((s) {
+                  return CircleMarker<Object>(
+                    point: s.displayPointFor(myId),
+                    radius: 100,
+                    useRadiusInMeter: true,
+                    color: Colors.red.withValues(alpha: 0.14),
+                    borderColor: Colors.red.withValues(alpha: 0.72),
+                    borderStrokeWidth: 1.6,
+                  );
+                }).toList(),
+              ),
+              CircleLayer<Object>(
                 circles: filteredSpots.where((s) => s.isPrivateCircle).map((s) {
                   final center = (s.publicLatitude != null &&
                           s.publicLongitude != null)
@@ -1505,49 +1723,13 @@ class _MapPageState extends State<MapPage> {
                     ),
                   ...filteredSpots.map((spot) {
                     final pt = spot.displayPointFor(myId);
-                    final color = _depthColor(spot.depthMeters);
                     return Marker(
                       point: pt,
-                      width: 58,
-                      height: 44,
+                      width: spot.category.isInfrastructure ? 82 : 58,
+                      height: 46,
                       child: GestureDetector(
                         onTap: () => _showSpotDetails(spot),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: color,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                '${spot.depthMeters.toStringAsFixed(1)}м',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            Icon(
-                              spot.isPrivateCircle
-                                  ? (spot.isTrustedFriend
-                                      ? Icons.verified_user
-                                      : Icons.shield)
-                                  : Icons.location_on,
-                              color: spot.isPrivateCircle
-                                  ? (spot.isTrustedFriend
-                                      ? Colors.teal
-                                      : Colors.orange)
-                                  : color,
-                              size: 22,
-                            ),
-                          ],
-                        ),
+                        child: _buildSpotMarker(spot),
                       ),
                     );
                   }),
@@ -1778,16 +1960,17 @@ class _MapPageState extends State<MapPage> {
                       horizontal: 10,
                       vertical: 5,
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 2,
                       children: [
                         _legendDot(Colors.green.shade600, '<3м'),
-                        const SizedBox(width: 8),
                         _legendDot(Colors.blue.shade700, '3–7м'),
-                        const SizedBox(width: 8),
                         _legendDot(Colors.indigo.shade800, '7–12м'),
-                        const SizedBox(width: 8),
                         _legendDot(Colors.purple.shade800, '>12м'),
+                        _legendDot(Colors.teal.shade700, 'Слип'),
+                        _legendDot(Colors.deepOrange.shade700, 'Мель'),
+                        _legendDot(Colors.red.shade700, 'Запрет'),
                       ],
                     ),
                   ),
