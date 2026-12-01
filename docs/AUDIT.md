@@ -137,3 +137,82 @@ officier1973-hub-fishing-radar/
 │       └── weather_sheet.dart          # Нижняя панель: вкладки «Погода и клёв» (24ч) и «Нерест и запреты»
 ├── pubspec.yaml                        # Версия 0.3.0+3, зависимости и настройки пакета
 └── README.md                           # Публичное описание проекта для GitHub
+
+5. Ключевые модули и реализованная логика (актуально на 30.11.2026)
+lib/services/offline_map_service.dart:
+30-дневный авто-кеш просмотренных онлайн-тайлов (BuiltInMapCachingProvider).
+Загрузчик видимой области (downloadRegionTiles): вычисляет сетку Web Mercator (buildTileGrid, countTilesInBounds, лимит 2500 тайлов/пакет), подставляет {z}, {x}, {y}, {-y} (TMS) и {s} (a/b/c), скачивает в 4 потока в offline_region_tiles/<layerId>/<z>/<x>/<y>.tile, пропускает уже скачанные тайлы, умеет отменяться и показывать размер кеша по слоям (listRegionCaches, deleteRegionCache).
+_OfflineRegionTileProvider: сначала проверяет скачанный локальный тайл (findRegionTileFile → FileImage), при отсутствии отдаёт запрос в стандартный 30-дневный сетевой провайдер.
+.mbtiles: импорт с телефона, скачивание по URL или из Supabase-бакета offline-maps с проверкой SQLite-заголовка и подключением как основа или верхний слой.
+lib/services/track_service.dart и lib/widgets/map_sheets.dart и lib/pages/map_page.dart:
+Верхний слой с прозрачностью (10–100%): работает и для .mbtiles, и для URL-слоёв (Opacity поверх TileLayer, не перезагружает тайлы при сдвиге ползунка). На карте при активном оверлее появляется чип «Слой XX%» с выдвижным мини-ползунком.
+Каталог URL-слоёв: встроенный слой «Рельеф берегов» + пользовательский список SavedOverlaySource в SharedPreferences (добавление/удаление URL с {z}, {x}, {y}, {-y} TMS и {s}).
+Фильтр по глубине (DepthFilter): Все глубины, Мель (< 3 м), Бровка (3–7 м), Ямы (> 7 м) — фильтрует точки на карте в MapPage.
+lib/services/waterway_service.dart и слой «Фарватер»:
+Включение «Фарватера» показывает лёгкий растровый слой водных знаков (зум 9–17) и читает локальный 7-дневный кеш шлюзов/слипов (loadCachedForBounds) без сетевых запросов при движении карты.
+Загрузка свежих шлюзов, плотин, слипов и линий судового хода с серверов Overpass выполняется только вручную по кнопке «Шлюзы / слипы здесь» (fetchForBounds(forceRefresh: true)).
+lib/services/gpx_service.dart:
+Экспорт в GPX 1.1 (<wpt>, <trk>, <metadata>) с расширением fishradar и защитой приватности (spot.displayPointFor(currentUserId) — чужие точки Круга доверия выгружаются со смещением 250 м).
+Универсальный парсер <wpt>, <trk>, <rte> с поддержкой CDATA, XML-сущностей и самозакрывающихся тегов + дедупликация в saveTracksBatch() и importSpotsBatch().
+lib/services/api_service.dart и supabase/schema.sql:
+Офлайн-фото в offline_spot_photos/ до синка + автоудаление старых фото из Storage spot-photos при замене/удалении точки.
+RPC «Круга доверия» (get_or_create_my_trust_code, add_trusted_friend_by_code, get_my_trust_circle, remove_trusted_friend, get_spots_nearby).
+6. Контракт бэкенда (Supabase) и секреты CI
+В Supabase → SQL Editor выполнен supabase/schema.sql (таблицы fishing_spots, angler_profiles, trusted_friends, region_messages, RPC get_spots_nearby и друзья, политики Storage spot-photos включая DELETE).
+Для облачных .mbtiles-карт в Supabase Storage создан публичный бакет offline-maps.
+В Authentication → Providers → Anonymous Sign-Ins включён анонимный вход (для гостевого входа и кодов доверия).
+В настройках Email-провайдера на этапе MVP отключён Confirm email.
+В GitHub → Settings → Secrets and variables → Actions заданы:
+SUPABASE_URL (обязательно)
+SUPABASE_KEY (обязательно)
+OVERPASS_URL (опционально на будущее, если будет подключён частный/быстрый Overpass-прокси).
+7. Выявленные технические нюансы, инциденты и текущий долг
+Сетевой сбой GitHub Releases в CI (sqlite3 native assets 618 jwt:expired):
+Пакет sqlite3 (зависимость mbtiles) во время flutter build apk --release скачивает libsqlite3.arm.android.so с GitHub Releases. Иногда CDN GitHub отдаёт временный 618 jwt:expired.
+Решение: нажать в Actions Re-run failed jobs (либо добавить 1 автоповтор шага Build Release APK в android.yml).
+Покрытие водных путей на реках РФ:
+В публичных данных шлюзы/слипы размечены фрагментарно, поэтому для глубин/лоций рек РФ оптимальны .mbtiles (из SAS.Planet/QGIS в бакет offline-maps) или краудсорсинг инфраструктурных категорий от самих рыбаков в Supabase («Слип», «Мель/топляк», «Запретная зона»).
+Файлы, не ревьюированные в последних сессиях:
+Модули Блока 4 (lib/models/diary_entry.dart, lib/services/diary_service.dart, lib/pages/diary_page.dart), а также lib/pages/report_page.dart, lib/services/weather_service.dart, supabase/schema.sql.
+Безопасность и долг MVP (Supabase):
+Прямой SELECT к fishing_spots в RLS (using (true)): клиент читает через RPC get_spots_nearby, но перед широким релизом прямой публичный SELECT стоит закрыть.
+Политика spots_insert_all допускает user_id is null; перед публичным релизом переключить на auth.uid() = user_id.
+Фото в старой папке anon/ не удаляются политикой spot_photos_delete.
+Инфраструктура релизов:
+Релизный APK подписывается debug-ключом по умолчанию (нет постоянного ANDROID_KEYSTORE в секретах CI).
+Проверить и при наличии удалить пустой файл android/local.properties.
+8. Актуальная дорожная карта (все 6 блоков)
+Блок	Функциональность	Статус	Что сделано / что осталось
+Инфра / CI	GitHub Actions + Supabase	98%	JDK 21, зеркала Gradle, SVG-иконки, flutter analyze, flutter test (test/models_test.dart), README.md. Осталось: ANDROID_KEYSTORE для подписи релизов, опционально автоповтор сборки при 618 jwt:expired.
+Блок 1	Карты, навигация и офлайн	98% MVP+	Карта/Спутник/Гибрид, фильтры глубины и рыбы, кольца, линейка, фоновый GPS-трек, курс на точку/берег, 30-дневный кеш, загрузчик участков карты в офлайн, .mbtiles, водные знаки + ручная загрузка шлюзов/слипов. Осталось: опционально свой прокси OVERPASS_URL / Edge Function.
+Блок 2	UGC и социализация	95% MVP	Профиль (email + гость), фото уловов, редактирование/удаление, офлайн-кеш фото (path_provider), очистка в Storage, «Круги доверия» с кодами, чаты по регионам. Осталось: категории точек инфраструктуры («Слип / спуск лодки», «Опасная мель / топляк», «Запретная зона»), ужесточение RLS перед релизом.
+Блок 3	Аналитика и прогноз	95% MVP	Погода/ветер/порывы/давление (мм рт. ст. + тренд 6ч) через Open-Meteo с кешем, индекс клёва (0–100 + 24ч), нерестовый календарь (7 регионов). Осталось: опционально — фазы луны / солунар.
+Блок 4	Личный дневник	90% MVP	В репозитории добавлены diary_entry.dart, diary_service.dart, diary_page.dart: журнал выездов, статистика, подстановка погоды, привязка треков, шаблоны снастей и вставка в отчёты. Осталось: напоминания по экипировке / аудит кода дневника.
+Блок 5	Справочники	0%	Справочник видов рыб и минимальных размеров вылова по бассейнам РФ, справочник рыболовных узлов, опционально определитель рыбы по фото (AI).
+Блок 6	Pro-функции	85%	Готово: экспорт/импорт GPX 1.1, верхний слой .mbtiles и каталог URL-слоёв (XYZ/TMS/{s}) с ползунком прозрачности (10–100%). Осталось: при необходимости — каталог готовых .mbtiles через облачный бакет offline-maps / таблицу слоёв в Supabase.
+9. Стартовый набор для нового чата
+Чтобы начать новый чат с минимальными вопросами и сразу перейти к коду:
+Обязательно приложите к первому сообщению:
+docs/AUDIT.md (этот файл)
+pubspec.yaml
+.github/workflows/android.yml
+Дополнительные файлы прикладывайте сразу под выбранную задачу:
+Если идём в Блок 5 (Справочники: виды рыб, минимальные размеры по бассейнам РФ, узлы): lib/pages/map_page.dart, lib/services/weather_service.dart, test/models_test.dart.
+Если добавляем категории точек инфраструктуры в Блок 2 («Слип», «Мель/топляк», «Запретная зона»): lib/models/fishing_spot.dart, lib/pages/report_page.dart, lib/pages/map_page.dart, lib/services/api_service.dart, supabase/schema.sql.
+Если подключаем облачный каталог слоёв / .mbtiles в Supabase (Блок 6 п. 3): lib/services/offline_map_service.dart, lib/widgets/map_sheets.dart, supabase/schema.sql.
+Если проводим аудит / доработку Дневника (Блок 4): lib/models/diary_entry.dart, lib/services/diary_service.dart, lib/pages/diary_page.dart, lib/pages/report_page.dart.
+Если улучшаем надёжность CI (sqlite3 618 jwt:expired): достаточно .github/workflows/android.yml.
+Необходимые секреты/данные проекта (хранить только в GitHub Secrets, в чат ключи не вставлять):
+В GitHub Repository Secrets: SUPABASE_URL, SUPABASE_KEY (при необходимости — OVERPASS_URL).
+Code
+---
+
+### Готовый шаблон первого сообщения для нового чата
+
+Скопируйте текст ниже в новый чат (подставив выбранную задачу и прикрепив нужные файлы):
+
+> Продолжаем разработку проекта **Fishing Radar (`FishRadar`)**.  
+> Прикладываю актуальный `docs/AUDIT.md` (там все жёсткие правила CI/CD, работы только через `github.dev` в браузере на Mac, запрет на локальные команды и проверенные ссылки), а также `pubspec.yaml`, `.github/workflows/android.yml` *(+ целевые файлы под задачу из раздела 9)*.
+>
+> Статус последней сборки на телефоне: *[укажите, как прошли тесты офлайн-скачивания участка, прозрачности/URL-слоя и кнопки «Шлюзы / слипы здесь»]*.  
+> Следующая задача: *[например: начинаем Блок 5 — справочник видов рыб, минимальных размеров по бассейнам РФ и узлов / ИЛИ добавляем в Блок 2 категории точек «Слип», «Опасная мель / топляк», «Запретная зона»]*.
