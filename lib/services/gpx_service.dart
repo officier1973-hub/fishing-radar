@@ -60,19 +60,20 @@ class GpxService {
 
     for (final spot in spots) {
       final pt = spot.displayPointFor(currentUserId);
-      final title = spot.isInfrastructure
+      final isInfra = spot.category.isInfrastructure;
+      final title = isInfra
           ? (spot.depthMeters > 0
               ? '${spot.fishSpecies} • ${spot.depthMeters.toStringAsFixed(1)} м'
               : spot.fishSpecies)
           : '${spot.fishSpecies} • ${spot.depthMeters.toStringAsFixed(1)} м';
 
       final descParts = <String>[
-        if (spot.isInfrastructure) 'Категория: ${spot.category.label}',
-        if (!spot.isInfrastructure || spot.depthMeters > 0)
+        if (isInfra) 'Категория: ${spot.category.label}',
+        if (!isInfra || spot.depthMeters > 0)
           'Глубина: ${spot.depthMeters.toStringAsFixed(1)} м',
         if (spot.bottomType.trim().isNotEmpty)
-          '${spot.isInfrastructure ? 'Тип' : 'Дно'}: ${spot.bottomType.trim()}',
-        if (!spot.isInfrastructure) 'Рыба: ${spot.fishSpecies}',
+          '${isInfra ? 'Тип' : 'Дно'}: ${spot.bottomType.trim()}',
+        if (!isInfra) 'Рыба: ${spot.fishSpecies}',
         if (spot.fishWeightKg != null) 'Вес: ${spot.fishWeightKg} кг',
         if (spot.comment.trim().isNotEmpty) spot.comment.trim(),
       ];
@@ -85,7 +86,7 @@ class GpxService {
       buf.writeln('    <name>${_escapeXml(title)}</name>');
       buf.writeln('    <desc>${_escapeXml(descParts.join(' | '))}</desc>');
       buf.writeln(
-        '    <type>${_escapeXml(spot.isInfrastructure ? spot.category.label : spot.fishSpecies)}</type>',
+        '    <type>${_escapeXml(isInfra ? spot.category.label : spot.fishSpecies)}</type>',
       );
       buf.writeln('    <extensions>');
       buf.writeln(
