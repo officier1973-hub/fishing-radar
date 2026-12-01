@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/boat_track.dart';
+import '../models/fishing_spot.dart';
 
 enum BaseMapType { standard, satellite, hybrid }
 
@@ -64,12 +65,20 @@ class SavedOverlaySource {
 }
 
 class MapLayerSettings {
+  static const Set<SpotCategory> allCategories = {
+    SpotCategory.fishingSpot,
+    SpotCategory.slipway,
+    SpotCategory.hazard,
+    SpotCategory.forbidden,
+  };
+
   final BaseMapType baseMap;
   final bool showSeamarks;
   final bool onlyMySpots;
   final String fishFilter;
   final RingPreset ringPreset;
   final DepthFilter depthFilter;
+  final Set<SpotCategory> visibleCategories;
   final String? activeMbtilesPath;
   final String? overlayMbtilesPath;
   final String? overlayTileUrl;
@@ -82,6 +91,7 @@ class MapLayerSettings {
     this.fishFilter = '',
     this.ringPreset = RingPreset.boat,
     this.depthFilter = DepthFilter.all,
+    this.visibleCategories = allCategories,
     this.activeMbtilesPath,
     this.overlayMbtilesPath,
     this.overlayTileUrl,
@@ -92,6 +102,9 @@ class MapLayerSettings {
       (overlayMbtilesPath != null && overlayMbtilesPath!.isNotEmpty) ||
       (overlayTileUrl != null && overlayTileUrl!.trim().isNotEmpty);
 
+  bool get hasCategoryFilter =>
+      visibleCategories.length < SpotCategory.values.length;
+
   MapLayerSettings copyWith({
     BaseMapType? baseMap,
     bool? showSeamarks,
@@ -99,6 +112,7 @@ class MapLayerSettings {
     String? fishFilter,
     RingPreset? ringPreset,
     DepthFilter? depthFilter,
+    Set<SpotCategory>? visibleCategories,
     String? activeMbtilesPath,
     bool clearActiveMbtiles = false,
     String? overlayMbtilesPath,
@@ -114,6 +128,9 @@ class MapLayerSettings {
       fishFilter: fishFilter ?? this.fishFilter,
       ringPreset: ringPreset ?? this.ringPreset,
       depthFilter: depthFilter ?? this.depthFilter,
+      visibleCategories: visibleCategories != null
+          ? Set<SpotCategory>.unmodifiable(visibleCategories)
+          : this.visibleCategories,
       activeMbtilesPath: clearActiveMbtiles
           ? null
           : (activeMbtilesPath ?? this.activeMbtilesPath),
@@ -204,6 +221,14 @@ class TrackService {
     final rawOpacity = (map['overlay_opacity'] as num?)?.toDouble() ?? 0.70;
     final rawOverlayUrl = map['overlay_tile_url']?.toString().trim();
 
+    final rawCats = map['visible_categories'];
+    var visibleCategories = MapLayerSettings.allCategories;
+    if (rawCats is List) {
+      visibleCategories = Set<SpotCategory>.unmodifiable(
+        rawCats.map((e) => SpotCategory.fromId(e?.toString())).toSet(),
+      );
+    }
+
     return MapLayerSettings(
       baseMap:
           BaseMapType.values[baseIdx.clamp(0, BaseMapType.values.length - 1)],
@@ -214,6 +239,7 @@ class TrackService {
           RingPreset.values[ringIdx.clamp(0, RingPreset.values.length - 1)],
       depthFilter:
           DepthFilter.values[depthIdx.clamp(0, DepthFilter.values.length - 1)],
+      visibleCategories: visibleCategories,
       activeMbtilesPath: map['active_mbtiles_path']?.toString(),
       overlayMbtilesPath: map['overlay_mbtiles_path']?.toString(),
       overlayTileUrl:
@@ -233,6 +259,8 @@ class TrackService {
         'fish_filter': settings.fishFilter,
         'ring_preset': settings.ringPreset.index,
         'depth_filter': settings.depthFilter.index,
+        'visible_categories':
+            settings.visibleCategories.map((c) => c.id).toList(),
         'active_mbtiles_path': settings.activeMbtilesPath,
         'overlay_mbtiles_path': settings.overlayMbtilesPath,
         'overlay_tile_url': settings.overlayTileUrl,
