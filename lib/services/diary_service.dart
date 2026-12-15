@@ -22,58 +22,69 @@ class DiaryService {
   static const String _tackleKey = 'fishing_tackle_templates_v1';
 
   Future<List<FishingTripEntry>> loadTrips() async {
-    final user = Supabase.instance.client.auth.currentUser;
-    if (user != null) {
-      try {
-        final response = await Supabase.instance.client
-            .from('diary_entries')
-            .select()
-            .eq('user_id', user.id)
-            .order('date', ascending: false);
-        
-        final list = response as List<dynamic>;
-        final trips = list.map((e) {
-          final map = Map<String, dynamic>.from(e);
-          return FishingTripEntry.fromJson({
-            'id': map['id'],
-            'title': map['title'] ?? 'Выезд',
-            'waterbody': map['waterbody'] ?? '',
-            'date': map['date'],
-            'duration_hours': (map['duration_hours'] ?? 0).toDouble(),
-            'catch_count': (map['catch_count'] ?? 0) as int,
-            'total_weight_kg': (map['total_weight_kg'] ?? 0).toDouble(),
-            'best_fish': map['best_fish'] ?? '',
-            'tackle_name': map['tackle_name'] ?? '',
-            'track_id': map['track_id'],
-            'track_name': map['track_name'],
-            'weather_summary': map['weather_summary'] ?? '',
-            'bite_index': (map['bite_index'] as num?)?.toInt(),
-            'notes': map['notes'] ?? '',
-          });
-        }).toList();
-        
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_tripsKey, jsonEncode(trips.map((t) => t.toJson()).toList()));
-        return trips;
-      } catch (_) {
-        // Fallback to local cache on network error
-      }
-    }
-    
+    // Сначала загружаем локальные данные
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_tripsKey);
-    if (raw == null || raw.isEmpty) return [];
+    List<FishingTripEntry> localTrips = [];
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final list = jsonDecode(raw) as List<dynamic>;
+        localTrips = list.map((e) => FishingTripEntry.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        localTrips.sort((a, b) => b.date.compareTo(a.date));
+      } catch (_) {}
+    }
+    
+    // Если пользователь не авторизован, возвращаем локальные
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) {
+      return localTrips;
+    }
+    
+    // Пытаемся загрузить из облака
     try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      final trips = list.map((e) => FishingTripEntry.fromJson(Map<String, dynamic>.from(e as Map))).toList();
-      trips.sort((a, b) => b.date.compareTo(a.date));
-      return trips;
+      final response = await Supabase.instance.client
+          .from('diary_entries')
+          .select()
+          .eq('user_id', user.id)
+          .order('date', ascending: false);
+      
+      final list = response as List<dynamic>;
+      if (list.isEmpty) {
+        // Если в облаке пусто, возвращаем локальные
+        return localTrips;
+      }
+      
+      final cloudTrips = list.map((e) {
+        final map = Map<String, dynamic>.from(e);
+        return FishingTripEntry.fromJson({
+          'id': map['id'],
+          'title': map['title'] ?? 'Выезд',
+          'waterbody': map['waterbody'] ?? '',
+          'date': map['date'],
+          'duration_hours': (map['duration_hours'] ?? 0).toDouble(),
+          'catch_count': (map['catch_count'] ?? 0) as int,
+          'total_weight_kg': (map['total_weight_kg'] ?? 0).toDouble(),
+          'best_fish': map['best_fish'] ?? '',
+          'tackle_name': map['tackle_name'] ?? '',
+          'track_id': map['track_id'],
+          'track_name': map['track_name'],
+          'weather_summary': map['weather_summary'] ?? '',
+          'bite_index': (map['bite_index'] as num?)?.toInt(),
+          'notes': map['notes'] ?? '',
+        });
+      }).toList();
+      
+      // Сохраняем облачные данные в локальный кеш
+      await prefs.setString(_tripsKey, jsonEncode(cloudTrips.map((t) => t.toJson()).toList()));
+      return cloudTrips;
     } catch (_) {
-      return [];
+      // Если ошибка сети, возвращаем локальные
+      return localTrips;
     }
   }
 
   Future<void> saveTrip(FishingTripEntry entry) async {
+    // Сначала сохраняем локально
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_tripsKey);
     List<FishingTripEntry> trips = [];
@@ -93,6 +104,7 @@ class DiaryService {
     trips.sort((a, b) => b.date.compareTo(a.date));
     await prefs.setString(_tripsKey, jsonEncode(trips.map((t) => t.toJson()).toList()));
 
+    // Пытаемся синхронизировать с облаком
     final user = Supabase.instance.client.auth.currentUser;
     if (user != null) {
       try {
@@ -114,12 +126,13 @@ class DiaryService {
           'notes': entry.notes,
         });
       } catch (_) {
-        // Local save succeeded, cloud sync will retry on next save/load
+        // Если облако недоступно, данные уже сохранены локально
       }
     }
   }
 
   Future<void> deleteTrip(String id) async {
+    // Удаляем локально
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_tripsKey);
     List<FishingTripEntry> trips = [];
@@ -132,6 +145,7 @@ class DiaryService {
     trips.removeWhere((t) => t.id == id);
     await prefs.setString(_tripsKey, jsonEncode(trips.map((t) => t.toJson()).toList()));
 
+    // Пытаемся удалить из облака
     final user = Supabase.instance.client.auth.currentUser;
     if (user != null) {
       try {
