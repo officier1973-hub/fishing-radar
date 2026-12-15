@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// обязательно обновляйте список [FeaturesTourPage.slides] ниже!
 class FeatureTourService {
   static const String prefsDisabledKey = 'features_tour_disabled_v1';
-  static const String catalogUpdatedDate = '15.12.2026';
+  static const String catalogUpdatedDate = '16.12.2026';
 
   static Future<bool> isStartupDisabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -58,10 +58,11 @@ class FeaturesTourPage extends StatefulWidget {
       icon: Icons.layers_outlined,
       accentColor: Color(0xFF00A896),
       badge: 'Карты и офлайн',
-      title: 'Карты, слои и работа без сети',
+      title: 'Карты, поиск и работа без сети',
       subtitle:
-          'Выбирайте удобную подложку и берите карты водоёма с собой в автономный выезд.',
+          'Находите нужные водоёмы и берите карты с собой в автономный выезд.',
       bullets: [
+        'Быстрый поиск водоёмов, городов и переход по точным координатам прямо на карте.',
         'Режимы «Карта», «Спутник» и «Гибрид», плюс слой водных знаков и фарватера.',
         'Подгрузка шлюзов, плотин и береговых слипов по кнопке в нужном квадрате.',
         'Наложение лоций, карт глубин и исторических карт (.mbtiles или URL-слои XYZ/TMS) с прозрачностью 10–100%.',
