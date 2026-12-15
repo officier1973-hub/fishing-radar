@@ -45,9 +45,11 @@ class _ReportPageState extends State<ReportPage> {
   late final TextEditingController _speciesController;
   late final TextEditingController _weightController;
   late final TextEditingController _commentController;
+  late final TextEditingController _radiusController;
 
   late String _bottomType;
   late bool _isPrivateCircle;
+  DateTime? _forbiddenUntil;
 
   Uint8List? _pickedPhotoBytes;
   String? _pickedPhotoPath;
@@ -136,6 +138,11 @@ class _ReportPageState extends State<ReportPage> {
       text: e?.fishWeightKg != null ? e!.fishWeightKg.toString() : '',
     );
     _commentController = TextEditingController(text: e?.comment ?? '');
+    _radiusController = TextEditingController(
+      text: e?.forbiddenRadiusMeters != null ? e!.forbiddenRadiusMeters.toString() : '100',
+    );
+    _forbiddenUntil = e?.forbiddenUntil;
+    
     _bottomType = e?.bottomType ?? _optionsFor(_category).first;
     _isPrivateCircle = e?.isPrivateCircle ?? false;
     _pickedPhotoPath = e?.localPhotoPath;
@@ -191,6 +198,7 @@ class _ReportPageState extends State<ReportPage> {
     _speciesController.dispose();
     _weightController.dispose();
     _commentController.dispose();
+    _radiusController.dispose();
     super.dispose();
   }
 
@@ -235,6 +243,9 @@ class _ReportPageState extends State<ReportPage> {
     final titleOrSpecies =
         rawTitle.isEmpty ? _defaultTitleFor(_category) : rawTitle;
 
+    final radiusText = _radiusController.text.trim();
+    final radius = radiusText.isEmpty ? 100 : int.tryParse(radiusText) ?? 100;
+
     final base = widget.existingSpot;
     final spot = base != null
         ? base.copyWith(
@@ -249,6 +260,8 @@ class _ReportPageState extends State<ReportPage> {
             clearPhotoUrl: _removeExistingPhoto,
             localPhotoPath: _pickedPhotoPath,
             clearLocalPhotoPath: _removeExistingPhoto,
+            forbiddenRadiusMeters: _category == SpotCategory.forbidden ? radius : null,
+            forbiddenUntil: _category == SpotCategory.forbidden ? _forbiddenUntil : null,
           )
         : FishingSpot(
             id: 'local-${DateTime.now().millisecondsSinceEpoch}',
@@ -263,6 +276,8 @@ class _ReportPageState extends State<ReportPage> {
             isPrivateCircle: _isPrivateCircle,
             localPhotoPath: _pickedPhotoPath,
             createdAt: DateTime.now(),
+            forbiddenRadiusMeters: _category == SpotCategory.forbidden ? radius : null,
+            forbiddenUntil: _category == SpotCategory.forbidden ? _forbiddenUntil : null,
           );
 
     Navigator.of(context).pop(
@@ -493,6 +508,47 @@ class _ReportPageState extends State<ReportPage> {
                 border: const OutlineInputBorder(),
               ),
             ),
+            if (_category == SpotCategory.forbidden) ...[
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _radiusController,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Радиус запретной зоны, м',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.radar),
+                ),
+                validator: (v) {
+                  final val = int.tryParse(v?.trim() ?? '');
+                  if (val == null || val < 10 || val > 5000) {
+                    return 'Укажите радиус от 10 до 5000 м';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 16),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.calendar_today),
+                title: const Text('Срок действия запрета до'),
+                subtitle: Text(_forbiddenUntil != null 
+                    ? '${_forbiddenUntil!.day.toString().padLeft(2, '0')}.${_forbiddenUntil!.month.toString().padLeft(2, '0')}.${_forbiddenUntil!.year}' 
+                    : 'Не указан (бессрочно)'),
+                trailing: const Icon(Icons.edit),
+                onTap: () async {
+                  final now = DateTime.now();
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: _forbiddenUntil ?? DateTime(now.year + 1, now.month, now.day),
+                    firstDate: now,
+                    lastDate: DateTime(now.year + 10, 12, 31),
+                  );
+                  if (picked != null && mounted) {
+                    setState(() => _forbiddenUntil = picked);
+                  }
+                },
+              ),
+            ],
             const SizedBox(height: 16),
             Text(
               isInfra
