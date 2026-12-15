@@ -344,7 +344,6 @@ class ApiService {
     double radiusKm = 50,
   }) async {
     await syncPendingSpots();
-
     final cached = await _loadFromCache();
     final pendingLocal = cached.where((s) => !s.isSynced).toList();
 
@@ -380,8 +379,7 @@ class ApiService {
     }
 
     _updatePendingCounter(cached);
-    final realCached =
-        cached.where((s) => !s.id.startsWith('demo-')).toList();
+    final realCached = cached.where((s) => !s.id.startsWith('demo-')).toList();
     if (realCached.isNotEmpty) {
       return cached;
     }
@@ -389,6 +387,65 @@ class ApiService {
     final demo = _demoSpots(lat, lon);
     await _saveToCache(demo);
     return demo;
+  }
+
+  /// Загрузка точек строго по видимым границам карты (для кластеризации и оптимизации)
+  Future<List<FishingSpot>> getSpotsInBounds({
+    required double minLat,
+    required double maxLat,
+    required double minLon,
+    required double maxLon,
+  }) async {
+    await syncPendingSpots();
+    final cached = await _loadFromCache();
+    
+    if (isBackendConfigured) {
+      try {
+        final response = await Supabase.instance.client.rpc(
+          'get_spots_in_bounds',
+          params: {
+            'p_min_lat': minLat,
+            'p_max_lat': maxLat,
+            'p_min_lon': minLon,
+            'p_max_lon': maxLon,
+          },
+        );
+
+        final List<dynamic> list = response as List<dynamic>;
+        final remoteSpots = list
+            .map(
+              (e) => FishingSpot.fromJson(Map<String, dynamic>.from(e as Map))
+                  .copyWith(isSynced: true),
+            )
+            .toList();
+
+        // Фильтруем локальные несинхронизированные точки, оставляя только те, что попадают в границы
+        final pendingInBounds = cached.where((s) => !s.isSynced && 
+            s.latitude >= minLat && s.latitude <= maxLat &&
+            s.longitude >= minLon && s.longitude <= maxLon).toList();
+
+        if (pendingInBounds.isEmpty) {
+          lastErrorNotifier.value = null;
+        }
+        
+        final merged = [...pendingInBounds, ...remoteSpots];
+        await _saveToCache(merged); // Обновляем кеш актуальными данными
+        _updatePendingCounter(cached); // Счётчик по всему кешу
+        return merged;
+      } catch (e) {
+        lastErrorNotifier.value = 'Ошибка загрузки по границам: ${_shortError(e)}';
+      }
+    }
+
+    _updatePendingCounter(cached);
+    final realCached = cached.where((s) => !s.id.startsWith('demo-')).toList();
+    if (realCached.isNotEmpty) {
+      return realCached.where((s) => 
+          s.latitude >= minLat && s.latitude <= maxLat &&
+          s.longitude >= minLon && s.longitude <= maxLon).toList();
+    }
+
+    return [];
   }
 
   Future<FishingSpot> createSpot(
@@ -480,8 +537,6 @@ class ApiService {
     return offlineSpot;
   }
 
-  /// Пакетный импорт точек из GPX (с защитой от дубликатов и постановкой в очередь синка).
-  /// Возвращает количество добавленных точек.
   Future<int> importSpotsBatch(List<FishingSpot> incoming) async {
     if (incoming.isEmpty) return 0;
 
