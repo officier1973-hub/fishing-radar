@@ -93,6 +93,8 @@ class _MapPageState extends State<MapPage> {
   int _pendingSyncCount = 0;
   String? _syncStatusNote;
 
+  Timer? _boundsDebounceTimer;
+
   @override
   void initState() {
     super.initState();
@@ -141,7 +143,7 @@ class _MapPageState extends State<MapPage> {
 
   void _onBackendReady() {
     if (ApiService.backendReadyNotifier.value && mounted) {
-      _loadSpots();
+      _loadSpotsByBounds();
     }
   }
 
@@ -159,6 +161,7 @@ class _MapPageState extends State<MapPage> {
     ApiService.pendingCountNotifier.removeListener(_onStatusChanged);
     ApiService.lastErrorNotifier.removeListener(_onStatusChanged);
     _localWaterwayCacheDebounce?.cancel();
+    _boundsDebounceTimer?.cancel();
     _trackSub?.cancel();
     _activeMbtilesProvider?.dispose();
     _overlayMbtilesProvider?.dispose();
@@ -199,16 +202,24 @@ class _MapPageState extends State<MapPage> {
     if (_settings.showSeamarks && _isMapReady) {
       _syncCachedWaterwaysForViewport();
     }
-    await _loadSpots();
+    await _loadSpotsByBounds();
   }
 
-  Future<void> _loadSpots() async {
-    if (!mounted) return;
+  Future<void> _loadSpotsByBounds() async {
+    if (!mounted || !_isMapReady) return;
     setState(() => _isLoading = true);
     try {
-      final spots = await _apiService.getSpots(
-        lat: _currentCenter.latitude,
-        lon: _currentCenter.longitude,
+      final bounds = _mapController.camera.visibleBounds;
+      // Небольшой запас по краям, чтобы точки не моргали на границах экрана
+      final paddedBounds = LatLngBounds(
+        LatLng(bounds.south - 0.02, bounds.west - 0.02),
+        LatLng(bounds.north + 0.02, bounds.east + 0.02),
+      );
+      final spots = await _apiService.getSpotsInBounds(
+        minLat: paddedBounds.south,
+        maxLat: paddedBounds.north,
+        minLon: paddedBounds.west,
+        maxLon: paddedBounds.east,
       );
       if (!mounted) return;
       setState(() {
@@ -267,7 +278,7 @@ class _MapPageState extends State<MapPage> {
       apiService: _apiService,
       currentSpots: _spots,
       onSelectTrack: _selectAndFitTrack,
-      onSpotsChanged: _loadSpots,
+      onSpotsChanged: _loadSpotsByBounds,
     );
   }
 
@@ -298,7 +309,6 @@ class _MapPageState extends State<MapPage> {
     return 'знаки включены • шлюзы/слипы временно недоступны';
   }
 
-  /// Подхватывает уже сохранённые в памяти/кеше шлюзы и слипы без выхода в сеть.
   Future<void> _syncCachedWaterwaysForViewport() async {
     if (!_settings.showSeamarks || !_isMapReady) return;
     if (_currentZoom < 9.0) {
@@ -330,7 +340,6 @@ class _MapPageState extends State<MapPage> {
     }
   }
 
-  /// Ручная подгрузка шлюзов, плотин, слипов и судового хода в текущем окне.
   Future<void> _loadWaterwaysHere() async {
     if (!_settings.showSeamarks || !_isMapReady) return;
     if (_currentZoom < 9.0) {
@@ -1135,6 +1144,76 @@ class _MapPageState extends State<MapPage> {
     return Colors.purple.shade800;
   }
 
+  Marker _buildIndividualMarker(FishingSpot spot, String? myId) {
+    final pt = spot.displayPointFor(myId);
+    return Marker(
+      point: pt,
+      width: spot.category.isInfrastructure ? 82 : 58,
+      height: 46,
+      child: GestureDetector(
+        onTap: () => _showSpotDetails(spot),
+        child: _buildSpotMarker(spot),
+      ),
+    );
+  }
+
+  List<Marker> _buildClusteredMarkers(List<FishingSpot> spots, double zoom, String? myId) {
+    if (zoom >= 14.5) {
+      return spots.map((spot) => _buildIndividualMarker(spot, myId)).toList();
+    }
+
+    final double precision = zoom < 12.0 ? 20.0 : (zoom < 13.5 ? 50.0 : 100.0);
+    final Map<String, List<FishingSpot>> clusters = {};
+
+    for (final spot in spots) {
+      final latKey = (spot.latitude * precision).round();
+      final lonKey = (spot.longitude * precision).round();
+      final key = '$latKey,$lonKey';
+      clusters.putIfAbsent(key, () => []).add(spot);
+    }
+
+    final markers = <Marker>[];
+    clusters.forEach((key, group) {
+      if (group.length == 1) {
+        markers.add(_buildIndividualMarker(group.first, myId));
+      } else {
+        final centerLat = group.map((s) => s.latitude).reduce((a, b) => a + b) / group.length;
+        final centerLon = group.map((s) => s.longitude).reduce((a, b) => a + b) / group.length;
+        markers.add(Marker(
+          point: LatLng(centerLat, centerLon),
+          width: 44,
+          height: 44,
+          child: GestureDetector(
+            onTap: () {
+              _safeMove(LatLng(centerLat, centerLon), zoom + 1.5);
+            },
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.blueGrey.shade800.withValues(alpha: 0.85),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2),
+                boxShadow: const [
+                  BoxShadow(color: Colors.black26, blurRadius: 4, offset: Offset(0, 2)),
+                ],
+              ),
+              child: Center(
+                child: Text(
+                  '${group.length}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ));
+      }
+    });
+    return markers;
+  }
+
   Widget _buildSpotMarker(FishingSpot spot) {
     if (spot.category.isInfrastructure) {
       final color = _spotCategoryColor(spot.category);
@@ -1387,7 +1466,7 @@ class _MapPageState extends State<MapPage> {
                 MaterialPageRoute(builder: (_) => const AuthPage()),
               );
               if (changed == true && mounted) {
-                await _loadSpots();
+                await _loadSpotsByBounds();
               }
             },
           ),
@@ -1433,6 +1512,12 @@ class _MapPageState extends State<MapPage> {
                     _syncCachedWaterwaysForViewport,
                   );
                 }
+                // Debounce загрузки точек по границам
+                _boundsDebounceTimer?.cancel();
+                _boundsDebounceTimer = Timer(
+                  const Duration(milliseconds: 800),
+                  _loadSpotsByBounds,
+                );
               },
             ),
             children: [
@@ -1568,7 +1653,7 @@ class _MapPageState extends State<MapPage> {
                     .map((s) {
                   return CircleMarker<Object>(
                     point: s.displayPointFor(myId),
-                    radius: 100,
+                    radius: s.forbiddenRadiusMeters?.toDouble() ?? 100.0,
                     useRadiusInMeter: true,
                     color: Colors.red.withValues(alpha: 0.14),
                     borderColor: Colors.red.withValues(alpha: 0.72),
@@ -1721,18 +1806,7 @@ class _MapPageState extends State<MapPage> {
                         ),
                       ),
                     ),
-                  ...filteredSpots.map((spot) {
-                    final pt = spot.displayPointFor(myId);
-                    return Marker(
-                      point: pt,
-                      width: spot.category.isInfrastructure ? 82 : 58,
-                      height: 46,
-                      child: GestureDetector(
-                        onTap: () => _showSpotDetails(spot),
-                        child: _buildSpotMarker(spot),
-                      ),
-                    );
-                  }),
+                  ..._buildClusteredMarkers(filteredSpots, _currentZoom, myId),
                 ],
               ),
               const Scalebar(
@@ -2063,7 +2137,7 @@ class _MapPageState extends State<MapPage> {
                               ),
                               const SizedBox(width: 6),
                               InkWell(
-                                onTap: _loadSpots,
+                                onTap: _loadSpotsByBounds,
                                 child: const Icon(Icons.refresh, size: 17),
                               ),
                             ],
@@ -2072,7 +2146,7 @@ class _MapPageState extends State<MapPage> {
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: InkWell(
-                              onTap: _loadSpots,
+                              onTap: _loadSpotsByBounds,
                               child: Text(
                                 'Ожидают отправки: $_pendingSyncCount т. (нажмите для повтора)',
                                 style: Theme.of(context)
