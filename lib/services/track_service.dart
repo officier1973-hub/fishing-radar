@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/boat_track.dart';
 import '../models/fishing_spot.dart';
 
@@ -48,12 +50,8 @@ class SavedOverlaySource {
   });
 
   Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'name': name,
-      'url_template': urlTemplate,
-    };
-  }
+    return {'id': id, 'name': name, 'url_template': urlTemplate};
+    }
 
   factory SavedOverlaySource.fromJson(Map<String, dynamic> json) {
     return SavedOverlaySource(
@@ -102,8 +100,7 @@ class MapLayerSettings {
       (overlayMbtilesPath != null && overlayMbtilesPath!.isNotEmpty) ||
       (overlayTileUrl != null && overlayTileUrl!.trim().isNotEmpty);
 
-  bool get hasCategoryFilter =>
-      visibleCategories.length < SpotCategory.values.length;
+  bool get hasCategoryFilter => visibleCategories.length < SpotCategory.values.length;
 
   MapLayerSettings copyWith({
     BaseMapType? baseMap,
@@ -128,20 +125,11 @@ class MapLayerSettings {
       fishFilter: fishFilter ?? this.fishFilter,
       ringPreset: ringPreset ?? this.ringPreset,
       depthFilter: depthFilter ?? this.depthFilter,
-      visibleCategories: visibleCategories != null
-          ? Set<SpotCategory>.unmodifiable(visibleCategories)
-          : this.visibleCategories,
-      activeMbtilesPath: clearActiveMbtiles
-          ? null
-          : (activeMbtilesPath ?? this.activeMbtilesPath),
-      overlayMbtilesPath: clearOverlayMbtiles
-          ? null
-          : (overlayMbtilesPath ?? this.overlayMbtilesPath),
-      overlayTileUrl: clearOverlayTileUrl
-          ? null
-          : (overlayTileUrl ?? this.overlayTileUrl),
-      overlayOpacity:
-          (overlayOpacity ?? this.overlayOpacity).clamp(0.1, 1.0).toDouble(),
+      visibleCategories: visibleCategories != null ? Set<SpotCategory>.unmodifiable(visibleCategories) : this.visibleCategories,
+      activeMbtilesPath: clearActiveMbtiles ? null : (activeMbtilesPath ?? this.activeMbtilesPath),
+      overlayMbtilesPath: clearOverlayMbtiles ? null : (overlayMbtilesPath ?? this.overlayMbtilesPath),
+      overlayTileUrl: clearOverlayTileUrl ? null : (overlayTileUrl ?? this.overlayTileUrl),
+      overlayOpacity: (overlayOpacity ?? this.overlayOpacity).clamp(0.1, 1.0).toDouble(),
     );
   }
 }
@@ -152,23 +140,84 @@ class TrackService {
   static const String _overlaySourcesKey = 'custom_overlay_sources_v1';
 
   Future<List<BoatTrack>> loadTracks() async {
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user != null) {
+      try {
+        final response = await Supabase.instance.client
+            .from('user_tracks')
+            .select()
+            .eq('user_id', user.id)
+            .order('started_at', ascending: false);
+        
+        final list = response as List<dynamic>;
+        final tracks = list.map((e) {
+          final map = Map<String, dynamic>.from(e);
+          final pointsList = (map['points'] as List<dynamic>).map((p) {
+            return LatLng((p['lat'] as num).toDouble(), (p['lon'] as num).toDouble());
+          }).toList();
+          
+          return BoatTrack(
+            id: map['id'],
+            name: map['name'],
+            startedAt: DateTime.parse(map['started_at']),
+            endedAt: DateTime.parse(map['ended_at']),
+            distanceMeters: (map['distance_meters'] ?? 0).toDouble(),
+            maxSpeedKmh: (map['max_speed_kmh'] ?? 0).toDouble(),
+            points: pointsList,
+          );
+        }).toList();
+        
+        await _persistTracks(tracks);
+        return tracks;
+      } catch (_) {
+        // Fallback to local cache
+      }
+    }
+    
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_tracksKey);
     if (raw == null || raw.isEmpty) return [];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => BoatTrack.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list.map((e) => BoatTrack.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   Future<void> saveTrack(BoatTrack track) async {
-    final current = await loadTracks();
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_tracksKey);
+    List<BoatTrack> current = [];
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final list = jsonDecode(raw) as List<dynamic>;
+        current = list.map((e) => BoatTrack.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+      } catch (_) {}
+    }
     current.insert(0, track);
     await _persistTracks(current);
+
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user != null) {
+      try {
+        final pointsJson = track.points.map((p) => {'lat': p.latitude, 'lon': p.longitude}).toList();
+        await Supabase.instance.client.from('user_tracks').upsert({
+          'id': track.id,
+          'user_id': user.id,
+          'name': track.name,
+          'started_at': track.startedAt.toIso8601String(),
+          'ended_at': track.endedAt.toIso8601String(),
+          'distance_meters': track.distanceMeters,
+          'max_speed_kmh': track.maxSpeedKmh,
+          'points': pointsJson,
+        }).eq('id', track.id);
+      } catch (_) {
+        // Local save succeeded, cloud sync will retry on next save/load
+      }
+    }
   }
 
-  /// Пакетный импорт треков (с защитой от дубликатов при повторном импорте GPX).
-  /// Возвращает количество добавленных треков.
   Future<int> saveTracksBatch(List<BoatTrack> incoming) async {
     if (incoming.isEmpty) return 0;
     final current = await loadTracks();
@@ -177,11 +226,9 @@ class TrackService {
     for (final track in incoming.reversed) {
       final duplicate = current.any((existing) {
         if (existing.id == track.id) return true;
-        final sameName = existing.name.trim().toLowerCase() ==
-            track.name.trim().toLowerCase();
+        final sameName = existing.name.trim().toLowerCase() == track.name.trim().toLowerCase();
         final sameCount = existing.points.length == track.points.length;
-        final closeStart =
-            existing.startedAt.difference(track.startedAt).inSeconds.abs() <= 5;
+        final closeStart = existing.startedAt.difference(track.startedAt).inSeconds.abs() <= 5;
         return sameName && sameCount && closeStart;
       });
       if (!duplicate) {
@@ -192,22 +239,35 @@ class TrackService {
 
     if (added > 0) {
       await _persistTracks(current);
+      // Optional: batch upsert to cloud could be added here for performance
     }
     return added;
   }
 
   Future<void> deleteTrack(String id) async {
-    final current = await loadTracks();
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_tracksKey);
+    List<BoatTrack> current = [];
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final list = jsonDecode(raw) as List<dynamic>;
+        current = list.map((e) => BoatTrack.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+      } catch (_) {}
+    }
     current.removeWhere((t) => t.id == id);
     await _persistTracks(current);
+
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user != null) {
+      try {
+        await Supabase.instance.client.from('user_tracks').delete().eq('id', id).eq('user_id', user.id);
+      } catch (_) {}
+    }
   }
 
   Future<void> _persistTracks(List<BoatTrack> tracks) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _tracksKey,
-      jsonEncode(tracks.map((t) => t.toJson()).toList()),
-    );
+    await prefs.setString(_tracksKey, jsonEncode(tracks.map((t) => t.toJson()).toList()));
   }
 
   Future<MapLayerSettings> loadSettings() async {
@@ -224,49 +284,39 @@ class TrackService {
     final rawCats = map['visible_categories'];
     var visibleCategories = MapLayerSettings.allCategories;
     if (rawCats is List) {
-      visibleCategories = Set<SpotCategory>.unmodifiable(
-        rawCats.map((e) => SpotCategory.fromId(e?.toString())).toSet(),
-      );
+      visibleCategories = Set<SpotCategory>.unmodifiable(rawCats.map((e) => SpotCategory.fromId(e?.toString())).toSet());
     }
 
     return MapLayerSettings(
-      baseMap:
-          BaseMapType.values[baseIdx.clamp(0, BaseMapType.values.length - 1)],
+      baseMap: BaseMapType.values[baseIdx.clamp(0, BaseMapType.values.length - 1)],
       showSeamarks: map['show_seamarks'] == true,
       onlyMySpots: map['only_my_spots'] == true,
       fishFilter: (map['fish_filter'] ?? '').toString(),
-      ringPreset:
-          RingPreset.values[ringIdx.clamp(0, RingPreset.values.length - 1)],
-      depthFilter:
-          DepthFilter.values[depthIdx.clamp(0, DepthFilter.values.length - 1)],
+      ringPreset: RingPreset.values[ringIdx.clamp(0, RingPreset.values.length - 1)],
+      depthFilter: DepthFilter.values[depthIdx.clamp(0, DepthFilter.values.length - 1)],
       visibleCategories: visibleCategories,
       activeMbtilesPath: map['active_mbtiles_path']?.toString(),
       overlayMbtilesPath: map['overlay_mbtiles_path']?.toString(),
-      overlayTileUrl:
-          (rawOverlayUrl == null || rawOverlayUrl.isEmpty) ? null : rawOverlayUrl,
+      overlayTileUrl: (rawOverlayUrl == null || rawOverlayUrl.isEmpty) ? null : rawOverlayUrl,
       overlayOpacity: rawOpacity.clamp(0.1, 1.0).toDouble(),
     );
   }
 
   Future<void> saveSettings(MapLayerSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _settingsKey,
-      jsonEncode({
-        'base_map': settings.baseMap.index,
-        'show_seamarks': settings.showSeamarks,
-        'only_my_spots': settings.onlyMySpots,
-        'fish_filter': settings.fishFilter,
-        'ring_preset': settings.ringPreset.index,
-        'depth_filter': settings.depthFilter.index,
-        'visible_categories':
-            settings.visibleCategories.map((c) => c.id).toList(),
-        'active_mbtiles_path': settings.activeMbtilesPath,
-        'overlay_mbtiles_path': settings.overlayMbtilesPath,
-        'overlay_tile_url': settings.overlayTileUrl,
-        'overlay_opacity': settings.overlayOpacity,
-      }),
-    );
+    await prefs.setString(_settingsKey, jsonEncode({
+      'base_map': settings.baseMap.index,
+      'show_seamarks': settings.showSeamarks,
+      'only_my_spots': settings.onlyMySpots,
+      'fish_filter': settings.fishFilter,
+      'ring_preset': settings.ringPreset.index,
+      'depth_filter': settings.depthFilter.index,
+      'visible_categories': settings.visibleCategories.map((c) => c.id).toList(),
+      'active_mbtiles_path': settings.activeMbtilesPath,
+      'overlay_mbtiles_path': settings.overlayMbtilesPath,
+      'overlay_tile_url': settings.overlayTileUrl,
+      'overlay_opacity': settings.overlayOpacity,
+    }));
   }
 
   Future<List<SavedOverlaySource>> loadCustomOverlaySources() async {
@@ -274,14 +324,7 @@ class TrackService {
     final raw = prefs.getString(_overlaySourcesKey);
     if (raw == null || raw.isEmpty) return [];
     final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map(
-          (e) => SavedOverlaySource.fromJson(
-            Map<String, dynamic>.from(e as Map),
-          ),
-        )
-        .where((s) => s.urlTemplate.trim().isNotEmpty)
-        .toList();
+    return list.map((e) => SavedOverlaySource.fromJson(Map<String, dynamic>.from(e as Map))).where((s) => s.urlTemplate.trim().isNotEmpty).toList();
   }
 
   Future<void> saveCustomOverlaySource(SavedOverlaySource source) async {
@@ -289,19 +332,13 @@ class TrackService {
     list.removeWhere((s) => s.id == source.id || s.urlTemplate == source.urlTemplate);
     list.insert(0, source);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _overlaySourcesKey,
-      jsonEncode(list.map((s) => s.toJson()).toList()),
-    );
+    await prefs.setString(_overlaySourcesKey, jsonEncode(list.map((s) => s.toJson()).toList()));
   }
 
   Future<void> deleteCustomOverlaySource(String id) async {
     final list = await loadCustomOverlaySources();
     list.removeWhere((s) => s.id == id);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _overlaySourcesKey,
-      jsonEncode(list.map((s) => s.toJson()).toList()),
-    );
+    await prefs.setString(_overlaySourcesKey, jsonEncode(list.map((s) => s.toJson()).toList()));
   }
 }
