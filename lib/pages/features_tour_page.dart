@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// обязательно обновляйте список [FeaturesTourPage.slides] ниже!
 class FeatureTourService {
   static const String prefsDisabledKey = 'features_tour_disabled_v1';
-  static const String catalogUpdatedDate = '01.12.2026';
+  static const String catalogUpdatedDate = '15.12.2026';
 
   static Future<bool> isStartupDisabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -77,7 +77,7 @@ class FeaturesTourPage extends StatefulWidget {
           'Фиксируйте уловистые бровки и важные ориентиры водоёма на одной карте.',
       bullets: [
         'Отметки клёва с глубиной, структурой дна, видом рыбы, весом трофея и фото.',
-        'Новые категории инфраструктуры: «Слип / спуск лодки», «Опасная мель / топляк» и «Запретная зона».',
+        'Инфраструктурные категории: «Слип / спуск лодки», «Опасная мель / топляк» и «Запретная зона» с настраиваемым радиусом (10–5000 м) и сроком действия.',
         'Фильтры по категориям, диапазонам глубин, видам рыбы и своим отметкам.',
         '«Круги доверия»: скрытие точной координаты в зоне 250 м и обмен кодами с друзьями.',
       ],
