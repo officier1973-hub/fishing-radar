@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// обязательно обновляйте список [FeaturesTourPage.slides] ниже!
 class FeatureTourService {
   static const String prefsDisabledKey = 'features_tour_disabled_v1';
-  static const String catalogUpdatedDate = '16.12.2026';
+  static const String catalogUpdatedDate = '17.12.2026';
 
   static Future<bool> isStartupDisabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -111,15 +111,15 @@ class FeaturesTourPage extends StatefulWidget {
       ],
     ),
     FeatureSlideItem(
-      icon: Icons.menu_book_outlined,
+      icon: Icons.cloud_sync_outlined,
       accentColor: Color(0xFF2EC4B6),
-      badge: 'Дневник и общение',
-      title: 'Личный дневник, снасти и чат',
+      badge: 'Дневник и облако',
+      title: 'Личный дневник, треки и синхронизация',
       subtitle:
-          'Систематизируйте свой опыт и общайтесь с рыбаками вашего региона.',
+          'Систематизируйте свой опыт, сохраняйте данные в облаке и общайтесь с рыбаками.',
       bullets: [
-        'Офлайн-дневник выездов с привязкой к дате, месту, погоде и заметкам.',
-        'Конструктор шаблонов снастей и приманок с подстановкой в отчёт в один тап.',
+        'Офлайн-дневник выездов со статистикой, привязкой к погоде и шаблонами снастей.',
+        'Облачная синхронизация: ваши выезды и GPS-треки лодки надёжно хранятся в базе и не пропадут при смене устройства.',
         'Живой чат по водоёмам и регионам для обмена оперативной обстановкой.',
       ],
     ),
