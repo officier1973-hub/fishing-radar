@@ -51,7 +51,7 @@ class SavedOverlaySource {
 
   Map<String, dynamic> toJson() {
     return {'id': id, 'name': name, 'url_template': urlTemplate};
-    }
+  }
 
   factory SavedOverlaySource.fromJson(Map<String, dynamic> json) {
     return SavedOverlaySource(
@@ -140,52 +140,69 @@ class TrackService {
   static const String _overlaySourcesKey = 'custom_overlay_sources_v1';
 
   Future<List<BoatTrack>> loadTracks() async {
-    final user = Supabase.instance.client.auth.currentUser;
-    if (user != null) {
+    // Сначала загружаем локальные данные
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_tracksKey);
+    List<BoatTrack> localTracks = [];
+    if (raw != null && raw.isNotEmpty) {
       try {
-        final response = await Supabase.instance.client
-            .from('user_tracks')
-            .select()
-            .eq('user_id', user.id)
-            .order('started_at', ascending: false);
-        
-        final list = response as List<dynamic>;
-        final tracks = list.map((e) {
-          final map = Map<String, dynamic>.from(e);
-          final pointsList = (map['points'] as List<dynamic>).map((p) {
-            return LatLng((p['lat'] as num).toDouble(), (p['lon'] as num).toDouble());
-          }).toList();
-          
-          return BoatTrack(
-            id: map['id'],
-            name: map['name'],
-            startedAt: DateTime.parse(map['started_at']),
-            endedAt: DateTime.parse(map['ended_at']),
-            distanceMeters: (map['distance_meters'] ?? 0).toDouble(),
-            maxSpeedKmh: (map['max_speed_kmh'] ?? 0).toDouble(),
-            points: pointsList,
+        final list = jsonDecode(raw) as List<dynamic>;
+        localTracks = list.map((e) => BoatTrack.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+      } catch (_) {}
+    }
+    
+    // Если пользователь не авторизован, возвращаем локальные
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) {
+      return localTracks;
+    }
+    
+    // Пытаемся загрузить из облака
+    try {
+      final response = await Supabase.instance.client
+          .from('user_tracks')
+          .select()
+          .eq('user_id', user.id)
+          .order('started_at', ascending: false);
+      
+      final list = response as List<dynamic>;
+      if (list.isEmpty) {
+        // Если в облаке пусто, возвращаем локальные
+        return localTracks;
+      }
+      
+      final cloudTracks = list.map((e) {
+        final map = Map<String, dynamic>.from(e);
+        final pointsList = (map['points'] as List<dynamic>).map((p) {
+          final pointMap = Map<String, dynamic>.from(p);
+          return LatLng(
+            (pointMap['lat'] as num).toDouble(),
+            (pointMap['lon'] as num).toDouble(),
           );
         }).toList();
         
-        await _persistTracks(tracks);
-        return tracks;
-      } catch (_) {
-        // Fallback to local cache
-      }
-    }
-    
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_tracksKey);
-    if (raw == null || raw.isEmpty) return [];
-    try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list.map((e) => BoatTrack.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        return BoatTrack(
+          id: map['id'],
+          name: map['name'],
+          startedAt: DateTime.parse(map['started_at']),
+          endedAt: DateTime.parse(map['ended_at']),
+          distanceMeters: (map['distance_meters'] ?? 0).toDouble(),
+          maxSpeedKmh: (map['max_speed_kmh'] ?? 0).toDouble(),
+          points: pointsList,
+        );
+      }).toList();
+      
+      // Сохраняем облачные данные в локальный кеш
+      await _persistTracks(cloudTracks);
+      return cloudTracks;
     } catch (_) {
-      return [];
+      // Если ошибка сети, возвращаем локальные
+      return localTracks;
     }
   }
 
   Future<void> saveTrack(BoatTrack track) async {
+    // Сначала сохраняем локально
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_tracksKey);
     List<BoatTrack> current = [];
@@ -198,6 +215,7 @@ class TrackService {
     current.insert(0, track);
     await _persistTracks(current);
 
+    // Пытаемся синхронизировать с облаком
     final user = Supabase.instance.client.auth.currentUser;
     if (user != null) {
       try {
@@ -211,9 +229,9 @@ class TrackService {
           'distance_meters': track.distanceMeters,
           'max_speed_kmh': track.maxSpeedKmh,
           'points': pointsJson,
-        }).eq('id', track.id);
+        });
       } catch (_) {
-        // Local save succeeded, cloud sync will retry on next save/load
+        // Если облако недоступно, данные уже сохранены локально
       }
     }
   }
@@ -239,12 +257,12 @@ class TrackService {
 
     if (added > 0) {
       await _persistTracks(current);
-      // Optional: batch upsert to cloud could be added here for performance
     }
     return added;
   }
 
   Future<void> deleteTrack(String id) async {
+    // Удаляем локально
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_tracksKey);
     List<BoatTrack> current = [];
@@ -257,6 +275,7 @@ class TrackService {
     current.removeWhere((t) => t.id == id);
     await _persistTracks(current);
 
+    // Пытаемся удалить из облака
     final user = Supabase.instance.client.auth.currentUser;
     if (user != null) {
       try {
