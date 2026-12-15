@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import '../models/boat_track.dart';
 import '../models/fishing_spot.dart';
 import '../services/api_service.dart';
+import '../services/geocoding_service.dart';
 import '../services/gpx_service.dart';
 import '../services/location_service.dart';
 import '../services/offline_map_service.dart';
@@ -48,6 +49,7 @@ class _MapPageState extends State<MapPage> {
   final OfflineMapService _offlineService = OfflineMapService();
   final WeatherService _weatherService = WeatherService();
   final WaterwayService _waterwayService = WaterwayService();
+  final GeocodingService _geocodingService = GeocodingService();
   final Distance _distanceCalc = const Distance();
 
   TileProvider? _activeMbtilesProvider;
@@ -165,6 +167,7 @@ class _MapPageState extends State<MapPage> {
     _trackSub?.cancel();
     _activeMbtilesProvider?.dispose();
     _overlayMbtilesProvider?.dispose();
+    _geocodingService.dispose();
     _mapController.dispose();
     super.dispose();
   }
@@ -210,7 +213,6 @@ class _MapPageState extends State<MapPage> {
     setState(() => _isLoading = true);
     try {
       final bounds = _mapController.camera.visibleBounds;
-      // Небольшой запас по краям, чтобы точки не моргали на границах экрана
       final paddedBounds = LatLngBounds(
         LatLng(bounds.south - 0.02, bounds.west - 0.02),
         LatLng(bounds.north + 0.02, bounds.east + 0.02),
@@ -288,6 +290,26 @@ class _MapPageState extends State<MapPage> {
         builder: (_) => const FeaturesTourPage(isStartupFlow: false),
       ),
     );
+  }
+
+  void _openSearchSheet() {
+    showModalBottomSheet<GeocodingResult>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => _SearchSheet(
+        geocodingService: _geocodingService,
+        currentCenter: _currentCenter,
+      ),
+    ).then((result) {
+      if (result != null && mounted) {
+        _safeMove(LatLng(result.latitude, result.longitude), 13.0);
+        // Загружаем точки в новой области после перемещения
+        Future.delayed(const Duration(milliseconds: 400), () {
+          if (mounted) _loadSpotsByBounds();
+        });
+      }
+    });
   }
 
   String _shortWaterwayError(Object error) {
@@ -1382,6 +1404,12 @@ class _MapPageState extends State<MapPage> {
         actions: [
           IconButton(
             visualDensity: VisualDensity.compact,
+            tooltip: 'Поиск водоёма или координат',
+            icon: const Icon(Icons.search),
+            onPressed: _openSearchSheet,
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
             tooltip: 'Чат водоёмов',
             icon: const Icon(Icons.forum_outlined),
             onPressed: () {
@@ -1512,7 +1540,6 @@ class _MapPageState extends State<MapPage> {
                     _syncCachedWaterwaysForViewport,
                   );
                 }
-                // Debounce загрузки точек по границам
                 _boundsDebounceTimer?.cancel();
                 _boundsDebounceTimer = Timer(
                   const Duration(milliseconds: 800),
@@ -2257,6 +2284,219 @@ class _MapPageState extends State<MapPage> {
         const SizedBox(width: 4),
         Text(label, style: const TextStyle(fontSize: 11)),
       ],
+    );
+  }
+}
+
+/// Модальное окно поиска водоёма, населённого пункта или координат
+class _SearchSheet extends StatefulWidget {
+  final GeocodingService geocodingService;
+  final LatLng currentCenter;
+
+  const _SearchSheet({
+    required this.geocodingService,
+    required this.currentCenter,
+  });
+
+  @override
+  State<_SearchSheet> createState() => _SearchSheetState();
+}
+
+class _SearchSheetState extends State<_SearchSheet> {
+  final TextEditingController _controller = TextEditingController();
+  final FocusNode _focusNode = FocusNode();
+  final Distance _distanceCalc = const Distance();
+
+  List<GeocodingResult> _results = [];
+  bool _isLoading = false;
+  String? _error;
+  Timer? _debounceTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onTextChanged);
+    // Автофокус на поле ввода при открытии
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
+    });
+  }
+
+  void _onTextChanged() {
+    _debounceTimer?.cancel();
+    final query = _controller.text.trim();
+    if (query.length < 2) {
+      setState(() {
+        _results = [];
+        _error = null;
+      });
+      return;
+    }
+    _debounceTimer = Timer(const Duration(milliseconds: 500), _performSearch);
+  }
+
+  Future<void> _performSearch() async {
+    final query = _controller.text.trim();
+    if (query.isEmpty) return;
+
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
+    try {
+      final results = await widget.geocodingService.search(query: query, limit: 10);
+      if (!mounted) return;
+      setState(() {
+        _results = results;
+        _isLoading = false;
+        if (results.isEmpty) {
+          _error = 'Ничего не найдено по запросу «$query»';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _error = 'Ошибка поиска: $e';
+      });
+    }
+  }
+
+  String _formatDistance(LatLng point) {
+    final meters = _distanceCalc.as(LengthUnit.Meter, widget.currentCenter, point);
+    if (meters < 1000) return '${meters.round()} м';
+    return '${(meters / 1000).toStringAsFixed(1)} км';
+  }
+
+  IconData _iconForType(String type) {
+    final t = type.toLowerCase();
+    if (t.contains('water') || t.contains('river') || t.contains('lake') ||
+        t.contains('stream') || t.contains('reservoir')) {
+      return Icons.water;
+    }
+    if (t.contains('coordinates')) return Icons.my_location;
+    if (t.contains('city') || t.contains('town')) return Icons.location_city;
+    if (t.contains('village') || t.contains('hamlet')) return Icons.house;
+    return Icons.place;
+  }
+
+  @override
+  void dispose() {
+    _debounceTimer?.cancel();
+    _controller.removeListener(_onTextChanged);
+    _controller.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          4,
+          20,
+          20 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.search, size: 22),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _controller,
+                    focusNode: _focusNode,
+                    decoration: const InputDecoration(
+                      hintText: 'Водоём, город или координаты (55.75, 37.61)',
+                      border: InputBorder.none,
+                      isDense: true,
+                    ),
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => _performSearch(),
+                  ),
+                ),
+                if (_isLoading)
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
+            ),
+            const Divider(height: 1),
+            const SizedBox(height: 8),
+            if (_error != null && _results.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Row(
+                  children: [
+                    const Icon(Icons.info_outline, size: 18, color: Colors.grey),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (_results.isEmpty && !_isLoading && _controller.text.trim().length < 2)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  'Введите название водоёма, города или координаты в формате «широта, долгота»',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Colors.grey.shade600,
+                      ),
+                ),
+              ),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.5,
+                ),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _results.length,
+                  itemBuilder: (ctx, idx) {
+                    final r = _results[idx];
+                    final point = LatLng(r.latitude, r.longitude);
+                    return ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                        child: Icon(
+                          _iconForType(r.type),
+                          color: Theme.of(context).colorScheme.primary,
+                          size: 20,
+                        ),
+                      ),
+                      title: Text(
+                        r.displayName.split(',').take(2).join(',').trim(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${r.latitude.toStringAsFixed(4)}, ${r.longitude.toStringAsFixed(4)} • ${_formatDistance(point)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      onTap: () => Navigator.of(context).pop(r),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
