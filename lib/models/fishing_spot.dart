@@ -43,6 +43,10 @@ class FishingSpot {
   final String? authorName;
   final bool isSynced;
   final DateTime createdAt;
+  
+  // Новые поля для Задачи 1: Настраиваемые запретные зоны
+  final int? forbiddenRadiusMeters;
+  final DateTime? forbiddenUntil;
 
   const FishingSpot({
     required this.id,
@@ -64,6 +68,8 @@ class FishingSpot {
     this.authorName,
     this.isSynced = true,
     required this.createdAt,
+    this.forbiddenRadiusMeters,
+    this.forbiddenUntil,
   });
 
   bool isOwnedBy(String? currentUserId) {
@@ -73,7 +79,6 @@ class FishingSpot {
     return currentUserId != null && userId == currentUserId;
   }
 
-  /// Для владельца и доверенного друга — точная координата, для чужих — смещённая
   LatLng displayPointFor(String? currentUserId) {
     if (isPrivateCircle && !isOwnedBy(currentUserId) && !isTrustedFriend) {
       if (publicLatitude != null && publicLongitude != null) {
@@ -106,6 +111,8 @@ class FishingSpot {
     String? authorName,
     bool? isSynced,
     DateTime? createdAt,
+    int? forbiddenRadiusMeters,
+    DateTime? forbiddenUntil,
   }) {
     return FishingSpot(
       id: id ?? this.id,
@@ -129,6 +136,8 @@ class FishingSpot {
       authorName: authorName ?? this.authorName,
       isSynced: isSynced ?? this.isSynced,
       createdAt: createdAt ?? this.createdAt,
+      forbiddenRadiusMeters: forbiddenRadiusMeters ?? this.forbiddenRadiusMeters,
+      forbiddenUntil: forbiddenUntil ?? this.forbiddenUntil,
     );
   }
 
@@ -152,8 +161,11 @@ class FishingSpot {
       userId: json['user_id']?.toString(),
       authorName: json['author_name']?.toString(),
       isSynced: json['is_synced'] != false,
-      createdAt: DateTime.tryParse((json['created_at'] ?? '').toString()) ??
-          DateTime.now(),
+      createdAt: DateTime.tryParse((json['created_at'] ?? '').toString()) ?? DateTime.now(),
+      forbiddenRadiusMeters: (json['forbidden_radius_meters'] as num?)?.toInt(),
+      forbiddenUntil: json['forbidden_until'] != null 
+          ? DateTime.tryParse(json['forbidden_until'].toString()) 
+          : null,
     );
   }
 
@@ -178,6 +190,8 @@ class FishingSpot {
       'author_name': authorName,
       'is_synced': isSynced,
       'created_at': createdAt.toIso8601String(),
+      'forbidden_radius_meters': forbiddenRadiusMeters,
+      'forbidden_until': forbiddenUntil?.toIso8601String(),
     };
   }
 }
