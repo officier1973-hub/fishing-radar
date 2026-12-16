@@ -180,10 +180,19 @@ jobs:
               
               if "keystoreProperties" not in bg_text:
                   if is_kts:
-                      props_code = "val keystorePropertiesFile = rootProject.file(\"key.properties\")\n"
-                      props_code += "val keystoreProperties = java.util.Properties()\n"
+                      # Находим конец блока plugins, чтобы вставить импорты корректно
+                      plugins_match = re.search(r'plugins\s*\{[^}]*\}', bg_text, re.DOTALL)
+                      if plugins_match:
+                          insert_pos = plugins_match.end()
+                      else:
+                          insert_pos = 0
+                      
+                      props_code = "\nimport java.util.Properties\n"
+                      props_code += "import java.io.FileInputStream\n\n"
+                      props_code += "val keystorePropertiesFile = rootProject.file(\"key.properties\")\n"
+                      props_code += "val keystoreProperties = Properties()\n"
                       props_code += "if (keystorePropertiesFile.exists()) {\n"
-                      props_code += "    keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))\n"
+                      props_code += "    keystoreProperties.load(FileInputStream(keystorePropertiesFile))\n"
                       props_code += "}\n\n"
                       
                       signing_code = "    signingConfigs {\n"
@@ -195,7 +204,7 @@ jobs:
                       signing_code += "        }\n"
                       signing_code += "    }\n"
                       
-                      bg_text = bg_text.replace("android {", props_code + "android {")
+                      bg_text = bg_text[:insert_pos] + props_code + bg_text[insert_pos:]
                       bg_text = bg_text.replace("    buildTypes {", signing_code + "    buildTypes {")
                       bg_text = bg_text.replace("signingConfig = signingConfigs.getByName(\"debug\")", "signingConfig = signingConfigs.getByName(\"release\")")
                   else:
