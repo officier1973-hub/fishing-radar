@@ -173,37 +173,27 @@ jobs:
           bg_text = build_gradle_path.read_text(encoding="utf-8")
           
           if "keystoreProperties" not in bg_text:
-              # 1. Add properties loading before android {
-              bg_text = bg_text.replace(
-                  "android {",
-                  """def keystoreProperties = new Properties()
-def keystorePropertiesFile = rootProject.file('key.properties')
-if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
-}
-
-android {"""
-              )
+              props_code = "def keystoreProperties = new Properties()\n"
+              props_code += "def keystorePropertiesFile = rootProject.file('key.properties')\n"
+              props_code += "if (keystorePropertiesFile.exists()) {\n"
+              props_code += "    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))\n"
+              props_code += "}\n\n"
+              props_code += "android {"
               
-              # 2. Add signingConfigs before buildTypes {
-              bg_text = bg_text.replace(
-                  "    buildTypes {",
-                  """    signingConfigs {
-        release {
-            keyAlias keystoreProperties['keyAlias']
-            keyPassword keystoreProperties['keyPassword']
-            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
-            storePassword keystoreProperties['storePassword']
-        }
-    }
-    buildTypes {"""
-              )
+              bg_text = bg_text.replace("android {", props_code)
               
-              # 3. Replace debug signing with release signing
-              bg_text = bg_text.replace(
-                  "signingConfig = signingConfigs.debug",
-                  "signingConfig = signingConfigs.release"
-              )
+              signing_code = "    signingConfigs {\n"
+              signing_code += "        release {\n"
+              signing_code += "            keyAlias keystoreProperties['keyAlias']\n"
+              signing_code += "            keyPassword keystoreProperties['keyPassword']\n"
+              signing_code += "            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null\n"
+              signing_code += "            storePassword keystoreProperties['storePassword']\n"
+              signing_code += "        }\n"
+              signing_code += "    }\n"
+              signing_code += "    buildTypes {"
+              
+              bg_text = bg_text.replace("    buildTypes {", signing_code)
+              bg_text = bg_text.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release")
               
               build_gradle_path.write_text(bg_text, encoding="utf-8")
           # -------------------------------------
@@ -284,7 +274,7 @@ android {"""
           EOF
 
       - name: Setup Release Keystore
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push'
         shell: bash
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/release-keystore.jks
@@ -313,5 +303,3 @@ android {"""
           name: FishRadar
           path: build/app/outputs/flutter-apk/FishRadar.apk
           if-no-files-found: error
-
-          
