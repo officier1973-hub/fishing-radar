@@ -261,11 +261,11 @@ class _MapPageState extends State<MapPage> {
   }
 
   void _selectAndFitTrack(BoatTrack? track) {
-  setState(() {
-    _loadedTrack = track;
-    _trackPoints.clear(); // Очищаем точки записанного трека
-  });
-  if (track != null && track.points.length >= 2 && _isMapReady) {
+    setState(() {
+      _loadedTrack = track;
+      _trackPoints.clear();
+    });
+    if (track != null && track.points.length >= 2 && _isMapReady) {
       _mapController.fitCamera(
         CameraFit.bounds(
           bounds: LatLngBounds.fromPoints(track.points),
@@ -307,7 +307,6 @@ class _MapPageState extends State<MapPage> {
     ).then((result) {
       if (result != null && mounted) {
         _safeMove(LatLng(result.latitude, result.longitude), 13.0);
-        // Загружаем точки в новой области после перемещения
         Future.delayed(const Duration(milliseconds: 400), () {
           if (mounted) _loadSpotsByBounds();
         });
@@ -623,17 +622,16 @@ class _MapPageState extends State<MapPage> {
       });
 
       if (pointsCopy.length >= 2 && mounted) {
-  await _promptSaveTrack(
-    points: pointsCopy,
-    startedAt: started,
-    endedAt: ended,
-    distanceMeters: dist,
-    maxSpeedKmh: maxSpd,
-  );
-}
-// Очищаем точки записанного трека после завершения
-setState(() => _trackPoints.clear());
-return;
+        await _promptSaveTrack(
+          points: pointsCopy,
+          startedAt: started,
+          endedAt: ended,
+          distanceMeters: dist,
+          maxSpeedKmh: maxSpd,
+        );
+      }
+      setState(() => _trackPoints.clear());
+      return;
     }
 
     final perm = await _locationService.checkAndRequestPermission();
@@ -1129,6 +1127,7 @@ return;
                   },
                 ),
               ),
+              // Кнопки редактирования и удаления доступны ТОЛЬКО владельцу точки
               if (isMine) ...[
                 const SizedBox(height: 10),
                 Row(
@@ -1402,10 +1401,7 @@ return;
           onPressed: _openFeaturesTour,
         ),
         titleSpacing: 0,
-        title: const Text(
-          'FishRadar',
-          overflow: TextOverflow.ellipsis,
-        ),
+        title: const SizedBox.shrink(), // Убрана надпись FishRadar
         actions: [
           IconButton(
             visualDensity: VisualDensity.compact,
@@ -2060,27 +2056,7 @@ return;
                   ],
                 ),
                 const SizedBox(height: 2),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 2,
-                      children: [
-                        _legendDot(Colors.green.shade600, '<3м'),
-                        _legendDot(Colors.blue.shade700, '3–7м'),
-                        _legendDot(Colors.indigo.shade800, '7–12м'),
-                        _legendDot(Colors.purple.shade800, '>12м'),
-                        _legendDot(Colors.teal.shade700, 'Слип'),
-                        _legendDot(Colors.deepOrange.shade700, 'Мель'),
-                        _legendDot(Colors.red.shade700, 'Запрет'),
-                      ],
-                    ),
-                  ),
-                ),
+                // Легенда с цветными кружками удалена, так как не используется
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
@@ -2276,21 +2252,6 @@ return;
       ),
     );
   }
-
-  Widget _legendDot(Color color, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 9,
-          height: 9,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 4),
-        Text(label, style: const TextStyle(fontSize: 11)),
-      ],
-    );
-  }
 }
 
 /// Модальное окно поиска водоёма, населённого пункта или координат
@@ -2321,7 +2282,6 @@ class _SearchSheetState extends State<_SearchSheet> {
   void initState() {
     super.initState();
     _controller.addListener(_onTextChanged);
-    // Автофокус на поле ввода при открытии
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode.requestFocus();
     });
