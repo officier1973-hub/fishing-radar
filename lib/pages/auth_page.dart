@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../services/api_service.dart';
 
 class AuthPage extends StatefulWidget {
@@ -186,6 +187,16 @@ class _AuthPageState extends State<AuthPage> {
     if (!mounted) return;
     setState(() => _isBusy = false);
     Navigator.of(context).pop(true);
+  }
+
+  Future<void> _launchUrl(String urlString) async {
+    final Uri url = Uri.parse(urlString);
+    if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось открыть ссылку')),
+      );
+    }
   }
 
   @override
@@ -488,6 +499,48 @@ class _AuthPageState extends State<AuthPage> {
                 ),
               ),
             ],
+            const SizedBox(height: 24),
+            const Divider(),
+            const SizedBox(height: 12),
+            Center(
+              child: Column(
+                children: [
+                  InkWell(
+                    onTap: () => _launchUrl(
+                      'https://officier1973-hub.github.io/fishing-radar/docs/PRIVACY_POLICY.md',
+                    ),
+                    child: Text(
+                      'Политика конфиденциальности',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                        decoration: TextDecoration.underline,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  InkWell(
+                    onTap: () => _launchUrl(
+                      'https://officier1973-hub.github.io/fishing-radar/docs/TERMS_OF_SERVICE.md',
+                    ),
+                    child: Text(
+                      'Пользовательское соглашение',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                        decoration: TextDecoration.underline,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Версия приложения 1.0.0',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Colors.grey,
+                        ),
+                  ),
+                  const SizedBox(height: 20),
+                ],
+              ),
+            ),
           ],
         ),
       ),
