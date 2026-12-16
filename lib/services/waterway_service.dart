@@ -188,7 +188,6 @@ class WaterwayService {
     );
   }
 
-  /// Проверяет только память и 7-дневный локальный кеш без сетевых запросов.
   Future<WaterwayOverlayData?> loadCachedForBounds(LatLngBounds bounds) async {
     final box = _computeQueryBox(bounds);
 
@@ -239,7 +238,6 @@ class WaterwayService {
       return WaterwayOverlayData.empty;
     }
 
-    // Не отправляем несколько параллельных запросов на публичные серверы
     while (_inFlightNetwork != null) {
       await _inFlightNetwork;
       if (isStale?.call() == true) {
@@ -274,7 +272,7 @@ class WaterwayService {
           'node["waterway"="weir"]($bbox);'
           'node["leisure"="slipway"]($bbox);'
           ');'
-          'out geom qt;';
+          'out geom;';
 
       final now = DateTime.now();
       final ordered = _buildEndpoints();
@@ -341,44 +339,40 @@ class WaterwayService {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
       final uri = Uri.parse(url);
-      final req = await client.postUrl(uri).timeout(
-            const Duration(seconds: 10),
-          );
-      req.headers.set(
-        'User-Agent',
-        'FishingRadar/0.3.0 (ru.fishingradar.app)',
-      );
+      final req = await client.postUrl(uri).timeout(const Duration(seconds: 10));
+      
+      req.headers.set('User-Agent', 'FishingRadar/0.3.0 (ru.fishingradar.app)');
       req.headers.set('Accept', 'application/json');
-      req.headers.set(
-        'Content-Type',
-        'application/x-www-form-urlencoded; charset=UTF-8',
-      );
-      final bodyBytes = utf8.encode(
-        'data=${Uri.encodeQueryComponent(query)}',
-      );
-      req.contentLength = bodyBytes.length;
+      req.headers.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+      req.headers.set('Connection', 'close'); // Критично: предотвращает зависание соединений
+      
+      final bodyBytes = utf8.encode('data=${Uri.encodeComponent(query)}');
+      req.contentLength = bodyBytes.length; // Критично: требуется Overpass API
       req.add(bodyBytes);
 
-      final res =
-          await req.close().timeout(Duration(seconds: readTimeoutSec));
-      final raw = await res
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 10));
+      final res = await req.close().timeout(Duration(seconds: readTimeoutSec));
+      final raw = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 10));
 
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw HttpException('HTTP ${res.statusCode}', uri: uri);
+        String errorMsg = 'HTTP ${res.statusCode}';
+        final trimmedRaw = raw.trim();
+        // Если сервер вернул HTML-страницу ошибки (например, 504 Gateway Timeout), покажем её начало
+        if (!trimmedRaw.startsWith('{') && trimmedRaw.isNotEmpty) {
+          final snippet = trimmedRaw.substring(0, trimmedRaw.length > 150 ? 150 : trimmedRaw.length);
+          errorMsg += ': $snippet';
+        }
+        throw HttpException(errorMsg, uri: uri);
       }
 
       final dynamic decodedAny = jsonDecode(raw);
       if (decodedAny is! Map<String, dynamic>) {
-        throw const FormatException('Некорректный формат ответа');
+        throw const FormatException('Некорректный формат ответа (ожидался JSON объект)');
       }
       if (decodedAny['elements'] is! List) {
-        final remark = decodedAny['remark']?.toString() ?? '';
-        throw FormatException(
-          remark.isNotEmpty ? remark : 'Нет списка элементов',
-        );
+        final remark = decodedAny['remark']?.toString() ?? 
+                       (decodedAny['osm3s'] is Map ? (decodedAny['osm3s'] as Map)['copyright']?.toString() : 'Неизвестная ошибка') ?? 
+                       'Нет списка элементов';
+        throw FormatException('Ошибка сервера: $remark');
       }
       return decodedAny;
     } finally {
@@ -388,12 +382,14 @@ class WaterwayService {
 
   String _shortErrTag(Object err) {
     if (err is HttpException) {
-      return err.message.replaceFirst('HTTP ', '');
+      // Обрезаем слишком длинные сообщения об ошибках HTTP
+      final msg = err.message;
+      return msg.length > 60 ? '${msg.substring(0, 60)}...' : msg;
     }
     if (err is TimeoutException) return 'таймаут';
     if (err is SocketException) return 'сеть';
-    if (err is FormatException) return 'формат';
-    return 'сбой';
+    if (err is FormatException) return 'формат: ${err.message}';
+    return 'сбой: $err';
   }
 
   void _putMemoryCache(String key, WaterwayOverlayData data) {
@@ -479,9 +475,7 @@ class WaterwayService {
             ? Map<String, dynamic>.from(map['tags'] as Map)
             : <String, dynamic>{};
 
-        marks.add(
-          _buildMark(LatLng(lat, lon), tags),
-        );
+        marks.add(_buildMark(LatLng(lat, lon), tags));
       }
     }
 
@@ -495,8 +489,7 @@ class WaterwayService {
     final seamarkType = (tags['seamark:type'] ?? '').toString();
     final waterway = (tags['waterway'] ?? '').toString();
     final leisure = (tags['leisure'] ?? '').toString();
-    final name =
-        (tags['seamark:name'] ?? tags['name'] ?? '').toString().trim();
+    final name = (tags['seamark:name'] ?? tags['name'] ?? '').toString().trim();
 
     if (leisure == 'slipway') {
       return WaterwayMark(
