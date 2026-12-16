@@ -131,17 +131,23 @@ class WaterwayService {
     final list = <({String tag, String url, int readTimeoutSec})>[];
     final custom = _customEndpoint.trim();
     if (custom.isNotEmpty) {
-      list.add((tag: 'custom', url: custom, readTimeoutSec: 25));
+      list.add((tag: 'custom', url: custom, readTimeoutSec: 30));
     }
+    // Добавлены более стабильные публичные зеркала Overpass API
     list.addAll(const [
       (
-        tag: 'de',
-        url: 'https://overpass-api.de/api/interpreter',
+        tag: 'de-lz4',
+        url: 'https://lz4.overpass-api.de/api/interpreter',
+        readTimeoutSec: 40,
+      ),
+      (
+        tag: 'kumi',
+        url: 'https://overpass.kumi.systems/api/interpreter',
         readTimeoutSec: 35,
       ),
       (
-        tag: 'coffee',
-        url: 'https://overpass.private.coffee/api/interpreter',
+        tag: 'de-main',
+        url: 'https://overpass-api.de/api/interpreter',
         readTimeoutSec: 35,
       ),
     ]);
@@ -322,7 +328,11 @@ class WaterwayService {
         return fallbackDisk.data;
       }
 
-      throw WaterwayLoadException(errors.join(', '));
+      // Если все серверы перегружены, показываем дружелюбное сообщение
+      throw WaterwayLoadException(
+        'Серверы картографических данных временно перегружены. '
+        'Попробуйте позже или используйте офлайн-карты (.mbtiles).',
+      );
     } finally {
       _inFlightNetwork = null;
       if (!completer.isCompleted) {
@@ -356,9 +366,8 @@ class WaterwayService {
       if (res.statusCode < 200 || res.statusCode >= 300) {
         String errorMsg = 'HTTP ${res.statusCode}';
         final trimmedRaw = raw.trim();
-        // Если сервер вернул HTML-страницу ошибки (например, 504 Gateway Timeout), покажем её начало
         if (!trimmedRaw.startsWith('{') && trimmedRaw.isNotEmpty) {
-          final snippet = trimmedRaw.substring(0, trimmedRaw.length > 150 ? 150 : trimmedRaw.length);
+          final snippet = trimmedRaw.substring(0, trimmedRaw.length > 100 ? 100 : trimmedRaw.length);
           errorMsg += ': $snippet';
         }
         throw HttpException(errorMsg, uri: uri);
@@ -382,14 +391,13 @@ class WaterwayService {
 
   String _shortErrTag(Object err) {
     if (err is HttpException) {
-      // Обрезаем слишком длинные сообщения об ошибках HTTP
       final msg = err.message;
-      return msg.length > 60 ? '${msg.substring(0, 60)}...' : msg;
+      return msg.length > 50 ? '${msg.substring(0, 50)}...' : msg;
     }
     if (err is TimeoutException) return 'таймаут';
     if (err is SocketException) return 'сеть';
-    if (err is FormatException) return 'формат: ${err.message}';
-    return 'сбой: $err';
+    if (err is FormatException) return 'ошибка формата данных';
+    return 'сбой';
   }
 
   void _putMemoryCache(String key, WaterwayOverlayData data) {
