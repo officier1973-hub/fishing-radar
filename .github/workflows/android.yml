@@ -14,7 +14,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Set up Java 21
         uses: actions/setup-java@v5
@@ -133,7 +133,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y librsvg2-bin
 
-      - name: Recreate clean Android project, icons and permissions
+      - name: Recreate clean Android project, icons, permissions and signing config
         shell: bash
         run: |
           rm -rf android /tmp/scaffold
@@ -167,6 +167,46 @@ jobs:
               text = text.replace("</application>", f"    {impeller_meta}\n    </application>", 1)
 
           manifest_path.write_text(text, encoding="utf-8")
+
+          # --- Release Signing Configuration ---
+          build_gradle_path = Path("android/app/build.gradle")
+          bg_text = build_gradle_path.read_text(encoding="utf-8")
+          
+          if "keystoreProperties" not in bg_text:
+              # 1. Add properties loading before android {
+              bg_text = bg_text.replace(
+                  "android {",
+                  """def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('key.properties')
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+android {"""
+              )
+              
+              # 2. Add signingConfigs before buildTypes {
+              bg_text = bg_text.replace(
+                  "    buildTypes {",
+                  """    signingConfigs {
+        release {
+            keyAlias keystoreProperties['keyAlias']
+            keyPassword keystoreProperties['keyPassword']
+            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
+            storePassword keystoreProperties['storePassword']
+        }
+    }
+    buildTypes {"""
+              )
+              
+              # 3. Replace debug signing with release signing
+              bg_text = bg_text.replace(
+                  "signingConfig = signingConfigs.debug",
+                  "signingConfig = signingConfigs.release"
+              )
+              
+              build_gradle_path.write_text(bg_text, encoding="utf-8")
+          # -------------------------------------
 
           svg_path = Path("assets/icon/fish_radar_icon.svg")
           if svg_path.exists():
@@ -243,6 +283,16 @@ jobs:
                   (ddir / "launch_background.xml").write_text(splash_xml, encoding="utf-8")
           EOF
 
+      - name: Setup Release Keystore
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/release-keystore.jks
+          echo "storeFile=release-keystore.jks" > android/app/key.properties
+          echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}" >> android/app/key.properties
+          echo "keyAlias=${{ secrets.KEY_ALIAS }}" >> android/app/key.properties
+          echo "keyPassword=${{ secrets.KEYSTORE_PASSWORD }}" >> android/app/key.properties
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -258,7 +308,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/FishRadar.apk
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: FishRadar
           path: build/app/outputs/flutter-apk/FishRadar.apk
