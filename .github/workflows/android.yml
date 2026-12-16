@@ -180,7 +180,6 @@ jobs:
               
               if "keystoreProperties" not in bg_text:
                   if is_kts:
-                      # Находим конец блока plugins, чтобы вставить импорты корректно
                       plugins_match = re.search(r'plugins\s*\{[^}]*\}', bg_text, re.DOTALL)
                       if plugins_match:
                           insert_pos = plugins_match.end()
@@ -197,10 +196,10 @@ jobs:
                       
                       signing_code = "    signingConfigs {\n"
                       signing_code += "        create(\"release\") {\n"
-                      signing_code += "            keyAlias = keystoreProperties[\"keyAlias\"] as String\n"
-                      signing_code += "            keyPassword = keystoreProperties[\"keyPassword\"] as String\n"
-                      signing_code += "            storeFile = file(keystoreProperties[\"storeFile\"] as String)\n"
-                      signing_code += "            storePassword = keystoreProperties[\"storePassword\"] as String\n"
+                      signing_code += "            keyAlias = keystoreProperties.getProperty(\"keyAlias\", \"\")\n"
+                      signing_code += "            keyPassword = keystoreProperties.getProperty(\"keyPassword\", \"\")\n"
+                      signing_code += "            storeFile = file(keystoreProperties.getProperty(\"storeFile\", \"release-keystore.jks\"))\n"
+                      signing_code += "            storePassword = keystoreProperties.getProperty(\"storePassword\", \"\")\n"
                       signing_code += "        }\n"
                       signing_code += "    }\n"
                       
@@ -216,10 +215,10 @@ jobs:
                       
                       signing_code = "    signingConfigs {\n"
                       signing_code += "        release {\n"
-                      signing_code += "            keyAlias keystoreProperties['keyAlias']\n"
-                      signing_code += "            keyPassword keystoreProperties['keyPassword']\n"
-                      signing_code += "            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null\n"
-                      signing_code += "            storePassword keystoreProperties['storePassword']\n"
+                      signing_code += "            keyAlias keystoreProperties.getProperty('keyAlias', '')\n"
+                      signing_code += "            keyPassword keystoreProperties.getProperty('keyPassword', '')\n"
+                      signing_code += "            storeFile keystoreProperties.getProperty('storeFile', 'release-keystore.jks') ? file(keystoreProperties.getProperty('storeFile', 'release-keystore.jks')) : null\n"
+                      signing_code += "            storePassword keystoreProperties.getProperty('storePassword', '')\n"
                       signing_code += "        }\n"
                       signing_code += "    }\n"
                       
@@ -310,10 +309,10 @@ jobs:
         shell: bash
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/release-keystore.jks
-          echo "storeFile=release-keystore.jks" > android/app/key.properties
-          echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}" >> android/app/key.properties
-          echo "keyAlias=${{ secrets.KEY_ALIAS }}" >> android/app/key.properties
-          echo "keyPassword=${{ secrets.KEYSTORE_PASSWORD }}" >> android/app/key.properties
+          echo "storeFile=release-keystore.jks" > android/key.properties
+          echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}" >> android/key.properties
+          echo "keyAlias=${{ secrets.KEY_ALIAS }}" >> android/key.properties
+          echo "keyPassword=${{ secrets.KEYSTORE_PASSWORD }}" >> android/key.properties
 
       - name: Install dependencies
         run: flutter pub get
