@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// обязательно обновляйте список [FeaturesTourPage.slides] ниже!
 class FeatureTourService {
   static const String prefsDisabledKey = 'features_tour_disabled_v1';
-  static const String catalogUpdatedDate = '17.12.2026';
+  static const String catalogUpdatedDate = '18.12.2026';
 
   static Future<bool> isStartupDisabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -79,6 +79,7 @@ class FeaturesTourPage extends StatefulWidget {
       bullets: [
         'Отметки клёва с глубиной, структурой дна, видом рыбы, весом трофея и фото.',
         'Инфраструктурные категории: «Слип / спуск лодки», «Опасная мель / топляк» и «Запретная зона» с настраиваемым радиусом (10–5000 м) и сроком действия.',
+        'Умная кластеризация: при отдалении карты близкие точки группируются в удобные маркеры, а при приближении раскрываются детально.',
         'Фильтры по категориям, диапазонам глубин, видам рыбы и своим отметкам.',
         '«Круги доверия»: скрытие точной координаты в зоне 250 м и обмен кодами с друзьями.',
       ],
