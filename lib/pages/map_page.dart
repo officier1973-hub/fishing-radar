@@ -261,8 +261,11 @@ class _MapPageState extends State<MapPage> {
   }
 
   void _selectAndFitTrack(BoatTrack? track) {
-    setState(() => _loadedTrack = track);
-    if (track != null && track.points.length >= 2 && _isMapReady) {
+  setState(() {
+    _loadedTrack = track;
+    _trackPoints.clear(); // Очищаем точки записанного трека
+  });
+  if (track != null && track.points.length >= 2 && _isMapReady) {
       _mapController.fitCamera(
         CameraFit.bounds(
           bounds: LatLngBounds.fromPoints(track.points),
@@ -620,15 +623,17 @@ class _MapPageState extends State<MapPage> {
       });
 
       if (pointsCopy.length >= 2 && mounted) {
-        await _promptSaveTrack(
-          points: pointsCopy,
-          startedAt: started,
-          endedAt: ended,
-          distanceMeters: dist,
-          maxSpeedKmh: maxSpd,
-        );
-      }
-      return;
+  await _promptSaveTrack(
+    points: pointsCopy,
+    startedAt: started,
+    endedAt: ended,
+    distanceMeters: dist,
+    maxSpeedKmh: maxSpd,
+  );
+}
+// Очищаем точки записанного трека после завершения
+setState(() => _trackPoints.clear());
+return;
     }
 
     final perm = await _locationService.checkAndRequestPermission();
