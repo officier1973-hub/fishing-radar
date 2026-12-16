@@ -313,3 +313,5 @@ android {"""
           name: FishRadar
           path: build/app/outputs/flutter-apk/FishRadar.apk
           if-no-files-found: error
+
+          
