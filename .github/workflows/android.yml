@@ -168,35 +168,58 @@ jobs:
 
           manifest_path.write_text(text, encoding="utf-8")
 
-          # --- Release Signing Configuration ---
+          # --- Release Signing Configuration (Supports both .gradle and .gradle.kts) ---
           build_gradle_path = Path("android/app/build.gradle")
-          bg_text = build_gradle_path.read_text(encoding="utf-8")
+          is_kts = False
+          if not build_gradle_path.exists():
+              build_gradle_path = Path("android/app/build.gradle.kts")
+              is_kts = True
           
-          if "keystoreProperties" not in bg_text:
-              props_code = "def keystoreProperties = new Properties()\n"
-              props_code += "def keystorePropertiesFile = rootProject.file('key.properties')\n"
-              props_code += "if (keystorePropertiesFile.exists()) {\n"
-              props_code += "    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))\n"
-              props_code += "}\n\n"
-              props_code += "android {"
+          if build_gradle_path.exists():
+              bg_text = build_gradle_path.read_text(encoding="utf-8")
               
-              bg_text = bg_text.replace("android {", props_code)
-              
-              signing_code = "    signingConfigs {\n"
-              signing_code += "        release {\n"
-              signing_code += "            keyAlias keystoreProperties['keyAlias']\n"
-              signing_code += "            keyPassword keystoreProperties['keyPassword']\n"
-              signing_code += "            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null\n"
-              signing_code += "            storePassword keystoreProperties['storePassword']\n"
-              signing_code += "        }\n"
-              signing_code += "    }\n"
-              signing_code += "    buildTypes {"
-              
-              bg_text = bg_text.replace("    buildTypes {", signing_code)
-              bg_text = bg_text.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release")
-              
-              build_gradle_path.write_text(bg_text, encoding="utf-8")
-          # -------------------------------------
+              if "keystoreProperties" not in bg_text:
+                  if is_kts:
+                      props_code = "val keystorePropertiesFile = rootProject.file(\"key.properties\")\n"
+                      props_code += "val keystoreProperties = java.util.Properties()\n"
+                      props_code += "if (keystorePropertiesFile.exists()) {\n"
+                      props_code += "    keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))\n"
+                      props_code += "}\n\n"
+                      
+                      signing_code = "    signingConfigs {\n"
+                      signing_code += "        create(\"release\") {\n"
+                      signing_code += "            keyAlias = keystoreProperties[\"keyAlias\"] as String\n"
+                      signing_code += "            keyPassword = keystoreProperties[\"keyPassword\"] as String\n"
+                      signing_code += "            storeFile = file(keystoreProperties[\"storeFile\"] as String)\n"
+                      signing_code += "            storePassword = keystoreProperties[\"storePassword\"] as String\n"
+                      signing_code += "        }\n"
+                      signing_code += "    }\n"
+                      
+                      bg_text = bg_text.replace("android {", props_code + "android {")
+                      bg_text = bg_text.replace("    buildTypes {", signing_code + "    buildTypes {")
+                      bg_text = bg_text.replace("signingConfig = signingConfigs.getByName(\"debug\")", "signingConfig = signingConfigs.getByName(\"release\")")
+                  else:
+                      props_code = "def keystoreProperties = new Properties()\n"
+                      props_code += "def keystorePropertiesFile = rootProject.file('key.properties')\n"
+                      props_code += "if (keystorePropertiesFile.exists()) {\n"
+                      props_code += "    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))\n"
+                      props_code += "}\n\n"
+                      
+                      signing_code = "    signingConfigs {\n"
+                      signing_code += "        release {\n"
+                      signing_code += "            keyAlias keystoreProperties['keyAlias']\n"
+                      signing_code += "            keyPassword keystoreProperties['keyPassword']\n"
+                      signing_code += "            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null\n"
+                      signing_code += "            storePassword keystoreProperties['storePassword']\n"
+                      signing_code += "        }\n"
+                      signing_code += "    }\n"
+                      
+                      bg_text = bg_text.replace("android {", props_code + "android {")
+                      bg_text = bg_text.replace("    buildTypes {", signing_code + "    buildTypes {")
+                      bg_text = bg_text.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release")
+                  
+                  build_gradle_path.write_text(bg_text, encoding="utf-8")
+          # ---------------------------------------------------------------------------
 
           svg_path = Path("assets/icon/fish_radar_icon.svg")
           if svg_path.exists():
@@ -274,7 +297,7 @@ jobs:
           EOF
 
       - name: Setup Release Keystore
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/release-keystore.jks
