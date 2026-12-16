@@ -1,4 +1,5 @@
 name: Build FishRadar Release APK
+
 on:
   push:
     branches: [main, master]
